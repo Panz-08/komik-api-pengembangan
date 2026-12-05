@@ -51,7 +51,9 @@ const SORTS = {
 };
 
 const SEARCH_SORTS = {
-  relevance: { orderby: 'relevance', order: 'desc' },
+  // Endpoint `seri` (taksonomi WordPress) tidak menerima orderby=relevance.
+  // Relevansi tetap dihitung di sisi API dari skor judul.
+  relevance: { orderby: 'count', order: 'desc' },
   ...SORTS,
 };
 

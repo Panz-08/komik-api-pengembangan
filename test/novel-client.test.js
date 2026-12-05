@@ -10,6 +10,7 @@ const {
   pagination,
   buildUrl,
   isCloudflareChallenge,
+  SEARCH_SORTS,
 } = require('../src/novel/client');
 
 test('normalizeNovel memetakan term WordPress', () => {
@@ -126,4 +127,12 @@ test('isCloudflareChallenge mendeteksi halaman challenge', () => {
     true,
   );
   assert.equal(isCloudflareChallenge('[]', new Headers()), false);
+});
+
+test('sort pencarian tidak memakai orderby=relevance yang ditolak Sakuranovel', () => {
+  // Endpoint /wp-json/wp/v2/seri hanya menerima orderby berbasis term.
+  for (const [name, sort] of Object.entries(SEARCH_SORTS)) {
+    assert.notEqual(sort.orderby, 'relevance', `sort ${name} memakai orderby terlarang`);
+  }
+  assert.equal(SEARCH_SORTS.relevance.orderby, 'count');
 });
