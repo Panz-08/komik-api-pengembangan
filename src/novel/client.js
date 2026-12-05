@@ -6,6 +6,7 @@ const {
   SOURCE_ID,
   SOURCE_NAME,
   CACHE_TTL_SECONDS,
+  CACHE_STALE_TTL_SECONDS,
   CACHE_MAX_ENTRIES,
   UPSTREAM_TIMEOUT_MS,
   USER_AGENT,
@@ -22,8 +23,13 @@ const {
   badRequest,
 } = require('./util');
 
-const cache = new TTLCache({ max: CACHE_MAX_ENTRIES, ttl: CACHE_TTL_SECONDS });
+const cache = new TTLCache({
+  max: CACHE_MAX_ENTRIES,
+  ttl: CACHE_TTL_SECONDS * 1000,
+  staleTtl: CACHE_STALE_TTL_SECONDS * 1000,
+});
 const inflight = new Map();
+
 
 const SOURCE = {
   id: SOURCE_ID,
@@ -42,6 +48,11 @@ const SORTS = {
   popular: { orderby: 'count', order: 'desc' },
   newest: { orderby: 'id', order: 'desc' },
   title: { orderby: 'name', order: 'asc' },
+};
+
+const SEARCH_SORTS = {
+  relevance: { orderby: 'relevance', order: 'desc' },
+  ...SORTS,
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -85,20 +96,166 @@ function safeJson(body) {
   }
 }
 
+async function fetchUpstream(url, { ttl = CACHE_TTL_SECONDS, retries = 1, key, page = null }) {
+  let lastError = null;
+
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    let response;
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+        headers: {
+          Accept: 'application/json',
+          'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
+          'User-Agent': USER_AGENT,
+        },
+      });
+    } catch (error) {
+      lastError = new AppError(
+        'Tidak bisa menghubungi Sakuranovel. Coba lagi beberapa saat.',
+        503,
+        'UPSTREAM_UNAVAILABLE',
+        true,
+      );
+      if (attempt < retries) {
+        await sleep(300 * (attempt + 1));
+        continue;
+      }
+      throw lastError;
+    }
+
+    const body = await response.text();
+
+    if (isCloudflareChallenge(body, response.headers)) {
+      throw new AppError(
+        'Sakuranovel menolak request dari IP ini lewat Cloudflare. API ini tidak melakukan bypass; gunakan hosting/region lain atau minta akses resmi ke pengelola.',
+        503,
+        'UPSTREAM_BLOCKED',
+        true,
+      );
+    }
+
+    if (response.status === 404) {
+      throw notFound('Data tidak ditemukan di Sakuranovel');
+    }
+
+    if (response.status === 400) {
+      const parsed = safeJson(body);
+      if (
+        parsed?.code === 'rest_post_invalid_page_number' ||
+        /invalid page number/i.test(String(parsed?.message || ''))
+      ) {
+        throw notFound('Halaman tidak ditemukan');
+      }
+      throw badRequest('Parameter request tidak diterima oleh Sakuranovel');
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      throw new AppError(
+        `Sakuranovel menolak request (HTTP ${response.status}). API ini tidak melakukan bypass.`,
+        503,
+        'UPSTREAM_BLOCKED',
+        true,
+      );
+    }
+
+    if (response.status === 429 || response.status >= 500) {
+      lastError = new AppError(
+        `Sakuranovel sedang tidak bisa diakses (HTTP ${response.status}).`,
+        503,
+        'UPSTREAM_UNAVAILABLE',
+        true,
+      );
+      if (attempt < retries) {
+        const retryAfter = Number(response.headers.get('retry-after'));
+        const waitMs = Number.isFinite(retryAfter)
+          ? Math.min(retryAfter * 1000, 3000)
+          : 350 * (attempt + 1);
+        await sleep(waitMs);
+        continue;
+      }
+      throw lastError;
+    }
+
+    if (!response.ok) {
+      throw new AppError(
+        `Sakuranovel mengembalikan HTTP ${response.status}.`,
+        502,
+        'UPSTREAM_ERROR',
+        response.status >= 500,
+      );
+    }
+
+    const data = safeJson(body);
+    if (data === null) {
+      throw new AppError(
+        'Respons Sakuranovel tidak valid (bukan JSON).',
+        502,
+        'UPSTREAM_INVALID',
+        true,
+      );
+    }
+
+    const total = parseTotal(response.headers, 'x-wp-total');
+    const totalPages = parseTotal(response.headers, 'x-wp-totalpages');
+    const requestedPage = Number(page);
+    if (
+      Number.isInteger(requestedPage) &&
+      requestedPage > 1 &&
+      totalPages !== null &&
+      requestedPage > Math.max(totalPages, 1)
+    ) {
+      throw notFound('Halaman tidak ditemukan');
+    }
+
+    const result = {
+      data,
+      total,
+      totalPages,
+      cached: false,
+    };
+
+    cache.set(key, result, ttl * 1000);
+    return result;
+  }
+
+  throw lastError || new AppError('Gagal mengambil data dari Sakuranovel', 502, 'UPSTREAM_ERROR', true);
+}
+
+/** Refresh entri stale di belakang tanpa menahan response ke client. */
+function refreshInBackground(key, task) {
+  if (inflight.has(key)) return;
+  const refresh = Promise.resolve()
+    .then(task)
+    .catch(() => {})
+    .finally(() => inflight.delete(key));
+  inflight.set(key, refresh);
+}
+
 async function request(endpoint, params = {}, options = {}) {
-  const {
-    ttl = CACHE_TTL_SECONDS,
-    retries = 1,
-    cacheKey = null,
-  } = options;
+  const { ttl = CACHE_TTL_SECONDS, retries = 1, cacheKey = null } = options;
 
   const url = buildUrl(endpoint, params);
   const key = cacheKey || url.href;
   const cached = cache.get(key);
-  if (cached) {
+
+  if (cached && !cached.stale) {
     return {
       ...cached.value,
       cached: true,
+      ageMs: cached.ageMs,
+    };
+  }
+
+  // Stale-while-revalidate: data lama tetap dikirim, refresh jalan di belakang.
+  if (cached && cached.stale) {
+    refreshInBackground(key, () => fetchUpstream(url, { ttl, retries, key, page: params.page }));
+    return {
+      ...cached.value,
+      cached: true,
+      stale: true,
       ageMs: cached.ageMs,
     };
   }
@@ -109,134 +266,7 @@ async function request(endpoint, params = {}, options = {}) {
     return { ...result, cached: true, shared: true };
   }
 
-  const task = (async () => {
-    let lastError = null;
-
-    for (let attempt = 0; attempt <= retries; attempt += 1) {
-      let response;
-      try {
-        response = await fetch(url, {
-          method: 'GET',
-          redirect: 'follow',
-          signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-          headers: {
-            Accept: 'application/json',
-            'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
-            'User-Agent': USER_AGENT,
-          },
-        });
-      } catch (error) {
-        lastError = new AppError(
-          'Tidak bisa menghubungi Sakuranovel. Coba lagi beberapa saat.',
-          503,
-          'UPSTREAM_UNAVAILABLE',
-          true,
-        );
-        if (attempt < retries) {
-          await sleep(300 * (attempt + 1));
-          continue;
-        }
-        throw lastError;
-      }
-
-      const body = await response.text();
-
-      if (isCloudflareChallenge(body, response.headers)) {
-        throw new AppError(
-          'Sakuranovel menolak request dari IP ini lewat Cloudflare. API ini tidak melakukan bypass; gunakan hosting/region lain atau minta akses resmi ke pengelola.',
-          503,
-          'UPSTREAM_BLOCKED',
-          true,
-        );
-      }
-
-      if (response.status === 404) {
-        throw notFound('Data tidak ditemukan di Sakuranovel');
-      }
-
-      if (response.status === 400) {
-        const parsed = safeJson(body);
-        if (
-          parsed?.code === 'rest_post_invalid_page_number' ||
-          /invalid page number/i.test(String(parsed?.message || ''))
-        ) {
-          throw notFound('Halaman tidak ditemukan');
-        }
-        throw badRequest('Parameter request tidak diterima oleh Sakuranovel');
-      }
-
-      if (response.status === 401 || response.status === 403) {
-        throw new AppError(
-          `Sakuranovel menolak request (HTTP ${response.status}). API ini tidak melakukan bypass.`,
-          503,
-          'UPSTREAM_BLOCKED',
-          true,
-        );
-      }
-
-      if (response.status === 429 || response.status >= 500) {
-        lastError = new AppError(
-          `Sakuranovel sedang tidak bisa diakses (HTTP ${response.status}).`,
-          503,
-          'UPSTREAM_UNAVAILABLE',
-          true,
-        );
-        if (attempt < retries) {
-          const retryAfter = Number(response.headers.get('retry-after'));
-          const waitMs = Number.isFinite(retryAfter)
-            ? Math.min(retryAfter * 1000, 3000)
-            : 350 * (attempt + 1);
-          await sleep(waitMs);
-          continue;
-        }
-        throw lastError;
-      }
-
-      if (!response.ok) {
-        throw new AppError(
-          `Sakuranovel mengembalikan HTTP ${response.status}.`,
-          502,
-          'UPSTREAM_ERROR',
-          response.status >= 500,
-        );
-      }
-
-      const data = safeJson(body);
-      if (data === null) {
-        throw new AppError(
-          'Respons Sakuranovel tidak valid (bukan JSON).',
-          502,
-          'UPSTREAM_INVALID',
-          true,
-        );
-      }
-
-      const total = parseTotal(response.headers, 'x-wp-total');
-      const totalPages = parseTotal(response.headers, 'x-wp-totalpages');
-      const requestedPage = Number(params.page);
-      if (
-        Number.isInteger(requestedPage) &&
-        requestedPage > 1 &&
-        totalPages !== null &&
-        requestedPage > Math.max(totalPages, 1)
-      ) {
-        throw notFound('Halaman tidak ditemukan');
-      }
-
-      const result = {
-        data,
-        total,
-        totalPages,
-        cached: false,
-      };
-
-      cache.set(key, result, ttl);
-      return result;
-    }
-
-    throw lastError || new AppError('Gagal mengambil data dari Sakuranovel', 502, 'UPSTREAM_ERROR', true);
-  })();
-
+  const task = fetchUpstream(url, { ttl, retries, key, page: params.page });
   inflight.set(key, task);
   try {
     return await task;
@@ -606,15 +636,16 @@ async function getLatestChapters({ page = 1, limit = 20 } = {}) {
   };
 }
 
-async function searchNovels(query, { page = 1, limit = 20 } = {}) {
+async function searchNovels(query, { page = 1, limit = 20, sort = 'relevance' } = {}) {
+  const selected = SEARCH_SORTS[sort] || SEARCH_SORTS.relevance;
   const result = await request(
     'seri',
     {
       search: query,
       page,
       per_page: limit,
-      orderby: 'count',
-      order: 'desc',
+      orderby: selected.orderby,
+      order: selected.order,
       _fields: SERIES_FIELDS,
     },
     { ttl: 120 },
@@ -764,6 +795,10 @@ async function getStats() {
   };
 }
 
+function getCacheStats() {
+  return { ...cache.stats(), inflight: inflight.size };
+}
+
 module.exports = {
   SOURCE,
   listNovels,
@@ -787,4 +822,6 @@ module.exports = {
   pagination,
   buildUrl,
   isCloudflareChallenge,
+  getCacheStats,
+  SEARCH_SORTS,
 };

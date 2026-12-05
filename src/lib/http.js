@@ -5,6 +5,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { AppError } = require('./errors');
 const { MAX_IMAGE_BYTES } = require('./limits');
+const { TTLCache } = require('./cache');
 
 const execFileAsync = promisify(execFile);
 
@@ -13,20 +14,14 @@ const UA =
   'Chrome/124.0.0.0 Safari/537.36';
 
 const CACHE_TTL = Number(process.env.CACHE_TTL_SECONDS || 300) * 1000;
+const CACHE_STALE_TTL = Number(process.env.CACHE_STALE_TTL_SECONDS || 900) * 1000;
 const CACHE_MAX = 300;
-const cache = new Map();
-
-const cacheGet = (k) => {
-  const e = cache.get(k);
-  if (!e) return undefined;
-  if (e.exp < Date.now()) { cache.delete(k); return undefined; }
-  return e.v;
-};
-const cacheSet = (k, v, ttl) => {
-  if (ttl <= 0) return;
-  if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);
-  cache.set(k, { v, exp: Date.now() + ttl });
-};
+const cache = new TTLCache({
+  max: CACHE_MAX,
+  ttl: CACHE_TTL,
+  staleTtl: CACHE_STALE_TTL,
+});
+const inflight = new Map();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -339,11 +334,10 @@ async function axiosGet(url, { referer, headers = {}, timeout = 15000, accept } 
  * @param {object} [opts.headers]
  * @returns {Promise<string>}
  */
-async function fetchHtml(url, { referer, ttl = CACHE_TTL, retries = 2, timeout = 15000, accept, headers = {} } = {}) {
-  const key = `html:${url}`;
-  const hit = cacheGet(key);
-  if (hit !== undefined) return hit;
-
+async function fetchHtmlFresh(
+  url,
+  { referer, ttl = CACHE_TTL, retries = 2, timeout = 15000, accept, headers = {}, key = `html:${url}` } = {},
+) {
   let last;
   for (let i = 0; i <= retries; i++) {
     try {
@@ -357,12 +351,12 @@ async function fetchHtml(url, { referer, ttl = CACHE_TTL, retries = 2, timeout =
             throw new AppError(`Situs sumber membalas HTTP ${viaCurl.status}`, 502, 'UPSTREAM_ERROR',
               viaCurl.status >= 500 || viaCurl.status === 429);
           }
-          cacheSet(key, viaCurl.body, ttl);
+          cache.set(key, viaCurl.body, ttl);
           return viaCurl.body;
         }
         // 2) terakhir: FlareSolverr (browser headless + session/cookie)
         const body = await solveWithFlareSolverr(url);
-        cacheSet(key, body, ttl);
+        cache.set(key, body, ttl);
         return body;
       }
       if (res.status === 404) throw new AppError('Halaman tidak ditemukan di situs sumber', 404, 'NOT_FOUND');
@@ -370,7 +364,7 @@ async function fetchHtml(url, { referer, ttl = CACHE_TTL, retries = 2, timeout =
         throw new AppError(`Situs sumber membalas HTTP ${res.status}`, 502, 'UPSTREAM_ERROR',
           res.status >= 500 || res.status === 429);
       }
-      cacheSet(key, res.data, ttl);
+      cache.set(key, res.data, ttl);
       return res.data;
     } catch (err) {
       last = err;
@@ -381,6 +375,35 @@ async function fetchHtml(url, { referer, ttl = CACHE_TTL, retries = 2, timeout =
   if (last instanceof AppError) throw last;
   const host = (() => { try { return new URL(url).host; } catch { return url; } })();
   throw new AppError(`Gagal terhubung ke ${host} (${last.code || last.message})`, 502, 'NETWORK_ERROR');
+}
+
+async function fetchHtml(url, opts = {}) {
+  const key = `html:${url}`;
+  const hit = cache.get(key);
+
+  if (hit && !hit.stale) return hit.value;
+
+  // Stale-while-revalidate: pakai isi lama dulu, refresh di belakang.
+  if (hit && hit.stale) {
+    if (!inflight.has(key)) {
+      const refresh = fetchHtmlFresh(url, { ...opts, key })
+        .catch(() => {})
+        .finally(() => inflight.delete(key));
+      inflight.set(key, refresh);
+    }
+    return hit.value;
+  }
+
+  const pending = inflight.get(key);
+  if (pending) return pending;
+
+  const task = fetchHtmlFresh(url, { ...opts, key });
+  inflight.set(key, task);
+  try {
+    return await task;
+  } finally {
+    inflight.delete(key);
+  }
 }
 
 /** Seperti fetchHtml, tetapi hasilnya di-parse sebagai JSON. */
@@ -399,4 +422,5 @@ async function fetchJson(url, opts = {}) {
 module.exports = {
   fetchHtml, fetchJson, browserHeaders, curlImage, UA, isCloudflare,
   curlIsAvailable, flareSolverrAvailable: flareIsAvailable,
+  cacheStats: () => cache.stats(),
 };

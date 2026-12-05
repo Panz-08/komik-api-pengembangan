@@ -16,6 +16,10 @@ REST API WordPress publik Sakuranovel, jadi tidak perlu browser headless.
 
 - Multi-sumber komik: Komikindo, Komiku, Komiku Asia, MGKomik, dan Shinigami.
 - Pencarian komik lintas situs.
+- **Fallback multi-sumber**: kalau situs yang diminta gagal, komik otomatis diambil dari
+  situs aktif lain. `site` sekarang opsional untuk endpoint komik.
+- **Pencarian lanjutan**: gabung komik + novel, skor relevansi, dedupe judul, dan filter
+  sumber dalam satu request.
 - Detail komik, daftar chapter, dan URL gambar chapter.
 - Proxy gambar untuk mengakali hotlink protection.
 - Novel Sakuranovel: daftar novel, detail, daftar chapter, chapter terbaru, pencarian,
@@ -23,7 +27,9 @@ REST API WordPress publik Sakuranovel, jadi tidak perlu browser headless.
 - Novel acak dan chapter acak dengan `seed` opsional, jadi hasilnya bisa diulang
   untuk pengujian atau fitur "buka yang mana saja".
 - Teks chapter novel lengkap dalam bentuk paragraf biasa (plus excerpt singkat).
-- Cache, rate limit sederhana, CORS, dan error handling.
+- **Cache pintar**: TTL, stale-while-revalidate, dan statistik hit/miss yang bisa dilihat
+  di `/health` dan `/api/cache`.
+- Rate limit sederhana, CORS, dan error handling.
 - API key, allowlist origin, dan URL gambar bertanda tangan (opsional, aktif lewat env).
 - Siap deploy ke Vercel atau Wokku tanpa konfigurasi tambahan.
 
@@ -101,18 +107,19 @@ Endpoint novel menambahkan `meta` berisi sumber, pembuat, waktu generate, dan st
 | Endpoint | Keterangan |
 |----------|------------|
 | `GET /` | Dokumentasi singkat dalam JSON |
-| `GET /health` | Status API, daftar situs, dan capability runtime |
+| `GET /health` | Status API, daftar situs, capability runtime, dan statistik cache |
 | `GET /api/sources` | Daftar sumber komik dan novel |
+| `GET /api/cache` | Statistik cache HTTP, komik, dan novel |
 
 ### Komik
 
 | Endpoint | Keterangan |
 |----------|------------|
 | `GET /api/sites` | Daftar situs komik |
-| `GET /api/search?q=solo&site=komikindo&page=1` | Cari komik. `site` kosong = cari di semua situs |
-| `GET /api/comics/:slug?site=komikindo` | Detail komik + daftar chapter |
+| `GET /api/search?q=solo&type=comic\|novel\|all&site=komikindo,shinigami&sort=relevance&dedupe=1&limit=20&page=1` | Pencarian lanjutan lintas sumber. `site` kosong = semua sumber |
+| `GET /api/comics/:slug?site=komikindo` | Detail komik + daftar chapter. `site` opsional; gagal di satu sumber = fallback |
 | `GET /api/comics/:slug/chapters?site=komikindo` | Daftar chapter saja |
-| `GET /api/chapters/:chapterId/pages?site=komikindo` | URL gambar chapter |
+| `GET /api/chapters/:chapterId/pages?site=komikindo` | URL gambar chapter. Situs pemilik dideteksi dari `chapterId` |
 | `GET /api/image?url=...&site=komikindo` | Proxy gambar + Referer yang benar (maks 10 MB) |
 
 `chapterId` diambil dari field `id` pada daftar chapter. Isinya URL chapter ter-encode, jadi
@@ -199,6 +206,77 @@ Contoh response chapter novel:
 }
 ```
 
+## Fallback multi-sumber
+
+Endpoint komik memakai fallback otomatis:
+
+- `?site=komikindo` — coba Komikindo dulu. Kalau gagal (404/5xx/timeout/Cloudflare),
+  sumber aktif lain dicoba.
+- `?site=komikindo,shinigami` — coba kedua situs itu lebih dulu, lalu sisanya.
+- Tanpa `site` — semua sumber aktif dicoba paralel.
+
+Response komik menyertakan info fallback:
+
+```json
+"fallback": {
+  "enabled": true,
+  "requested": ["komikindo"],
+  "resolved": "komiku",
+  "used": true,
+  "cached": false,
+  "stale": false,
+  "attempts": [
+    { "site": "komikindo", "ok": false, "code": "UPSTREAM_ERROR" },
+    { "site": "komiku", "ok": true, "cached": false }
+  ]
+}
+```
+
+Matikan dengan `MULTI_SOURCE_FALLBACK=0`.
+
+`chapterId` juga bisa dipakai tanpa `site`: API mencari plugin yang memiliki URL chapter
+tersebut. Kalau `site` diisi tapi bukan pemiliknya, situs pemilik tetap dipakai.
+
+## Cache pintar
+
+Cache menyimpan hasil mentah (HTML/JSON) dan hasil ternormalisasi (detail komik/chapter).
+Entri yang lewat TTL masih bisa disajikan sebentar lewat stale-while-revalidate sambil
+refresh di belakang.
+
+Lihat statistik:
+
+```bash
+curl http://localhost:3000/health
+curl -H "x-api-key: <kunci>" http://localhost:3000/api/cache
+```
+
+Yang diatur lewat env: `CACHE_TTL_SECONDS`, `CACHE_STALE_TTL_SECONDS`,
+`SAKURANOVEL_CACHE_TTL_SECONDS`, dan `SAKURANOVEL_STALE_TTL_SECONDS`.
+
+## Pencarian lanjutan
+
+`GET /api/search` menerima:
+
+| Parameter | Default | Keterangan |
+|-----------|---------|------------|
+| `q` | wajib | Kata kunci |
+| `type` | `comic` | `comic`, `novel`, atau `all` |
+| `site` / `sites` | semua | Satu atau beberapa id, pisahkan dengan koma |
+| `page` | `1` | Halaman sumber |
+| `limit` | tanpa batas | Maksimal hasil akhir (1-100) |
+| `sort` | `relevance` | `relevance`, `title`, `site`, atau `type` |
+| `dedupe` | `1` | Gabungkan judul sama; sumber dicatat di `sources` |
+
+Contoh:
+
+```bash
+curl "http://localhost:3000/api/search?q=solo&type=all&limit=10"
+curl "http://localhost:3000/api/search?q=academy&type=novel&sort=title"
+curl "http://localhost:3000/api/search?q=solo&site=komikindo,shinigami&dedupe=1"
+```
+
+Setiap hasil punya `score` (0-2), `matchedTerms`, dan `sources` bila dedupe aktif.
+
 ## Deploy ke Vercel
 
 1. Push repo ini ke GitHub.
@@ -220,12 +298,18 @@ Environment variable yang biasanya perlu diatur di Vercel:
 | `IMAGE_SIGNING_SECRET` | `API_KEYS` pertama | Secret tanda tangan URL gambar |
 | `IMAGE_URL_TTL_SECONDS` | `86400` | Umur URL gambar bertanda tangan |
 | `RATE_LIMIT` | `120` | Request per menit per IP |
-| `CACHE_TTL_SECONDS` | `300` | Cache plugin komik |
+| `CACHE_TTL_SECONDS` | `300` | Cache plugin komik dan hasil registry |
+| `CACHE_STALE_TTL_SECONDS` | `900` | Jendela stale-while-revalidate (detik) |
+| `CACHE_MAX_ENTRIES` | `500` | Jumlah maksimal entri cache komik |
+| `MULTI_SOURCE_FALLBACK` | `1` | Set `0` untuk mematikan fallback antar-situs |
+| `FALLBACK_TIMEOUT_MS` | `15000` | Batas waktu satu percobaan sumber saat fallback |
+| `SEARCH_TIMEOUT_MS` | `25000` | Batas waktu satu situs saat pencarian paralel |
 | `FLARESOLVERR_URL` | kosong | Opsional, hanya untuk komik yang kena Cloudflare |
 | `CURL_FALLBACK` | `1` | Fallback curl untuk komik |
 | `MAX_IMAGE_BYTES` | `10485760` | Batas ukuran gambar `/api/image` (10 MB) |
 | `IMAGE_TIMEOUT_MS` | `30000` | Batas waktu total satu request gambar |
 | `SAKURANOVEL_CACHE_TTL_SECONDS` | `300` | Cache novel |
+| `SAKURANOVEL_STALE_TTL_SECONDS` | `900` | Jendela stale-while-revalidate novel |
 | `SAKURANOVEL_TIMEOUT_MS` | `12000` | Timeout request novel |
 
 Vercel menjalankan app sebagai satu function. Cache in-memory dan rate limit berlaku per

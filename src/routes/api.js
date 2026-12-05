@@ -1,21 +1,29 @@
 'use strict';
 /**
  * GET /api/sites
- * GET /api/search?q=&site=&page=            (site kosong = cari di semua situs)
- * GET /api/comics/:slug?site=
+ * GET /api/search?q=&site=&sites=&type=&page=&limit=&sort=&dedupe=
+ * GET /api/comics/:slug?site=            (site opsional, fallback ke sumber lain)
  * GET /api/comics/:slug/chapters?site=
  * GET /api/chapters/:chapterId/pages?site=
- * GET /api/image?url=&site=                 (proxy gambar, melewati hotlink protection)
+ * GET /api/image?url=&site=              (proxy gambar, melewati hotlink protection)
+ * GET /api/cache                          (statistik cache)
  */
 const express = require('express');
 const axios = require('axios');
 const registry = require('../plugins/registry');
+const { searchNovels, getCacheStats: novelCacheStats } = require('../novel/client');
 const { AppError } = require('../lib/errors');
 const { assertPublicUrl } = require('../lib/util');
-const { UA, curlImage } = require('../lib/http');
+const { UA, curlImage, cacheStats: httpCacheStats } = require('../lib/http');
 const { MAX_IMAGE_BYTES, contentLengthTooLarge, formatBytes } = require('../lib/limits');
 const { isValidKey, keyFromRequest, AUTH_REQUIRED } = require('../lib/auth');
 const { signImageUrl, verifyImageRequest } = require('../lib/signedUrl');
+const {
+  parseSiteList,
+  scoreTitle,
+  sortResults,
+  dedupeResults,
+} = require('../lib/search');
 
 const router = express.Router();
 const ok = (res, data) => res.json({ success: true, data });
@@ -25,19 +33,195 @@ const imageProxy = (url, site) => {
   return `/api/image?url=${encodeURIComponent(url)}${site ? `&site=${encodeURIComponent(site)}` : ''}${signature}`;
 };
 
+function parsePositiveInt(value, { name, fallback = null, min = 1, max = 100000 } = {}) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const text = String(value).trim();
+  if (!/^\d+$/.test(text)) {
+    throw new AppError(`${name} harus berupa angka bulat`, 400, 'BAD_REQUEST');
+  }
+  const number = Number(text);
+  if (!Number.isSafeInteger(number) || number < min || number > max) {
+    throw new AppError(`${name} harus antara ${min} dan ${max}`, 400, 'BAD_REQUEST');
+  }
+  return number;
+}
+
+function parseChoice(value, allowed, fallback, name) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const text = String(value).toLowerCase();
+  if (!allowed.includes(text)) {
+    throw new AppError(`${name} harus salah satu dari: ${allowed.join(', ')}`, 400, 'BAD_REQUEST');
+  }
+  return text;
+}
+
+function parseBoolean(value, fallback, name = 'parameter') {
+  if (value === undefined || value === null || value === '') return fallback;
+  const text = String(value).toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(text)) return true;
+  if (['0', 'false', 'no', 'off'].includes(text)) return false;
+  throw new AppError(`${name} harus "1"/"0" atau "true"/"false"`, 400, 'BAD_REQUEST');
+}
+
+function normalizeComicResult(comic, query) {
+  const scored = scoreTitle(comic.title, query);
+  return {
+    type: 'comic',
+    id: comic.id,
+    title: comic.title,
+    url: comic.url,
+    cover: comic.cover || null,
+    site: comic.site,
+    source: comic.site,
+    status: comic.status || undefined,
+    format: comic.type || undefined,
+    score: comic.score ?? scored.score,
+    matchedTerms: comic.matchedTerms ?? scored.matchedTerms,
+    totalTerms: comic.totalTerms ?? scored.totalTerms,
+  };
+}
+
+function normalizeNovelResult(novel, query) {
+  const scored = scoreTitle(novel.title, query);
+  return {
+    type: 'novel',
+    id: novel.id,
+    slug: novel.slug,
+    title: novel.title,
+    url: novel.url,
+    description: novel.description || '',
+    chapterCount: novel.chapterCount || 0,
+    site: 'sakuranovel',
+    source: 'Sakuranovel',
+    score: scored.score,
+    matchedTerms: scored.matchedTerms,
+    totalTerms: scored.totalTerms,
+  };
+}
+
 // Batas waktu total satu request gambar (termasuk redirect dan fallback curl).
 const IMAGE_TIMEOUT_MS = Math.max(5000, Number(process.env.IMAGE_TIMEOUT_MS || 30000));
 
 router.get('/sites', (req, res) => ok(res, registry.sites()));
 
+router.get('/cache', (req, res) =>
+  ok(res, {
+    http: httpCacheStats(),
+    comics: registry.cacheStats(),
+    novel: novelCacheStats(),
+  }),
+);
+
 router.get('/search', async (req, res) => {
   const q = String(req.query.q || '').trim();
   if (!q) throw new AppError('Parameter q wajib diisi', 400, 'BAD_REQUEST');
-  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-  const data = await registry.search(q, req.query.site, page);
-  data.results.forEach((c) => { if (c.cover) c.coverProxy = imageProxy(c.cover, c.site); });
-  ok(res, data);
+  if (q.length > 120) throw new AppError('q maksimal 120 karakter', 400, 'BAD_REQUEST');
+  if (/[<>\0]/.test(q)) {
+    throw new AppError('q mengandung karakter yang tidak diizinkan', 400, 'BAD_REQUEST');
+  }
+
+  const page = parsePositiveInt(req.query.page, { name: 'page', fallback: 1, max: 100000 });
+  const limit = parsePositiveInt(req.query.limit, { name: 'limit', fallback: null, max: 100 });
+  const type = parseChoice(req.query.type, ['comic', 'novel', 'all'], 'comic', 'type');
+  const sort = parseChoice(
+    req.query.sort,
+    ['relevance', 'title', 'site', 'type'],
+    'relevance',
+    'sort',
+  );
+  const dedupe = parseBoolean(req.query.dedupe, true, 'dedupe');
+  const sites = parseSiteList(req.query.sites ?? req.query.site);
+  const started = Date.now();
+
+  const collected = [];
+  const siteReport = [];
+  let comicError = null;
+  let novelError = null;
+
+  const wantsComic = type === 'comic' || type === 'all';
+  const wantsNovel =
+    type === 'novel' ||
+    (type === 'all' && (!sites.length || sites.includes('sakuranovel')));
+
+  const tasks = [];
+
+  if (wantsComic) {
+    const comicSites = type === 'all' ? sites.filter((site) => site !== 'sakuranovel') : sites;
+    if (type !== 'all' || !sites.length || comicSites.length) {
+      tasks.push(
+        registry
+          .search(q, comicSites.join(','), page)
+          .then((data) => {
+            collected.push(...data.results.map((comic) => normalizeComicResult(comic, q)));
+            siteReport.push(...data.sites);
+          })
+          .catch((error) => {
+            comicError = error;
+          }),
+      );
+    }
+  }
+
+  if (wantsNovel) {
+    tasks.push(
+      searchNovels(q, { page, limit: 20, sort: sort === 'title' ? 'title' : 'relevance' })
+        .then((data) => {
+          collected.push(...data.items.map((novel) => normalizeNovelResult(novel, q)));
+          siteReport.push({ site: 'sakuranovel', ok: true, count: data.items.length });
+        })
+        .catch((error) => {
+          novelError = error;
+          siteReport.push({
+            site: 'sakuranovel',
+            ok: false,
+            error: error.message,
+            code: error.code,
+          });
+        }),
+    );
+  }
+
+  await Promise.all(tasks);
+
+  if (type === 'comic' && comicError) throw comicError;
+  if (type === 'novel' && novelError) throw novelError;
+  if (type === 'all' && comicError && novelError) throw comicError;
+
+  const deduped = dedupe ? dedupeResults(collected) : collected;
+  const sorted = sortResults(deduped, sort);
+  const results = limit ? sorted.slice(0, limit) : sorted;
+  results.forEach((item) => {
+    if (item.type === 'comic' && item.cover) {
+      item.coverProxy = imageProxy(item.cover, item.site);
+    }
+  });
+
+  return ok(res, {
+    query: q,
+    type,
+    page,
+    total: results.length,
+    totalBeforeDedupe: collected.length,
+    results,
+    sites: siteReport,
+    meta: {
+      sort,
+      dedupe,
+      limit,
+      sites: sites.length ? sites : 'all',
+      durationMs: Date.now() - started,
+      errors: {
+        comics: comicError
+          ? { error: comicError.message, code: comicError.code }
+          : null,
+        novels: novelError
+          ? { error: novelError.message, code: novelError.code }
+          : null,
+      },
+    },
+  });
 });
+
 
 router.get('/comics/:slug', async (req, res) => {
   const data = await registry.comic(req.params.slug, req.query.site);

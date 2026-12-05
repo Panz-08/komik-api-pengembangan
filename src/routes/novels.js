@@ -62,6 +62,7 @@ function sendData(res, data, meta = {}, { maxAge = 300 } = {}) {
 function cacheMeta(result, extra = {}) {
   return {
     cached: Boolean(result.cached),
+    stale: Boolean(result.stale),
     cacheAgeSeconds: result.ageMs ? Math.floor(result.ageMs / 1000) : 0,
     ...extra,
   };
@@ -126,7 +127,7 @@ router.get(
     const sort = parseSort(req.query.sort);
 
     const result = await listNovels({ page, limit, search, sort });
-    const { cached, ageMs, ...data } = result;
+    const { cached, stale: _stale, ageMs, ...data } = result;
 
     setPaginationLinks(req, res, data.pagination);
     return sendData(res, data, cacheMeta(result, { query: search || null, sort }), {
@@ -146,7 +147,7 @@ router.get(
     const limit = parseLimit(req.query.limit, 20, 50);
 
     const result = await searchNovels(query, { page, limit });
-    const { cached, ageMs, ...data } = result;
+    const { cached, stale: _stale, ageMs, ...data } = result;
 
     setPaginationLinks(req, res, data.pagination);
     return sendData(res, data, cacheMeta(result, { query }), { maxAge: 120 });
@@ -161,7 +162,7 @@ router.get(
     const limit = parseLimit(req.query.limit, 20, 100);
 
     const result = await getLatestChapters({ page, limit });
-    const { cached, ageMs, ...data } = result;
+    const { cached, stale: _stale, ageMs, ...data } = result;
 
     setPaginationLinks(req, res, data.pagination);
     return sendData(res, data, cacheMeta(result), { maxAge: 60 });
@@ -174,7 +175,7 @@ router.get(
   asyncRoute(async (req, res) => {
     const limit = parseLimit(req.query.limit, 50, 100);
     const result = await listGenres({ limit });
-    const { cached, ageMs, ...data } = result;
+    const { cached, stale: _stale, ageMs, ...data } = result;
 
     return sendData(res, data, cacheMeta(result), { maxAge: 3600 });
   }),
@@ -185,7 +186,7 @@ router.get(
   '/stats',
   asyncRoute(async (req, res) => {
     const result = await getStats();
-    const { cached, ageMs, ...data } = result;
+    const { cached, stale: _stale, ageMs, ...data } = result;
 
     return sendData(res, data, cacheMeta(result), { maxAge: 300 });
   }),
@@ -198,7 +199,7 @@ router.get(
     const limit = parseLimit(req.query.limit, 20, 50);
     const seed = parseSeed(req.query.seed);
     const result = await randomNovel({ limit, seed });
-    const { cached, ageMs, item, ...rest } = result;
+    const { cached, stale: _stale, ageMs, item, ...rest } = result;
 
     return sendData(
       res,
@@ -222,7 +223,7 @@ router.get(
   asyncRoute(async (req, res) => {
     const seed = parseSeed(req.query.seed);
     const result = await randomChapter(req.params.idOrSlug, { seed });
-    const { cached, ageMs, ...data } = result;
+    const { cached, stale: _stale, ageMs, ...data } = result;
 
     return sendData(
       res,
@@ -264,7 +265,7 @@ router.get(
   '/chapters/:id/neighbors',
   asyncRoute(async (req, res) => {
     const result = await getChapterNeighbors(req.params.id);
-    const { cached, ageMs, item } = result;
+    const { cached, stale: _stale, ageMs, item } = result;
 
     return sendData(res, item, cacheMeta(result), { maxAge: 60 });
   }),
@@ -276,7 +277,7 @@ router.get(
   asyncRoute(async (req, res) => {
     const includeContent = parseBoolean(req.query.content, true);
     const result = await getChapter(req.params.id, { includeContent });
-    const { cached, ageMs, item } = result;
+    const { cached, stale: _stale, ageMs, item } = result;
 
     return sendData(res, item, cacheMeta(result, { content: includeContent }), {
       maxAge: 600,
@@ -293,7 +294,7 @@ router.get(
     const order = parseOrder(req.query.order, 'desc');
 
     const result = await listChapters(req.params.idOrSlug, { page, limit, order });
-    const { cached, ageMs, ...data } = result;
+    const { cached, stale: _stale, ageMs, ...data } = result;
 
     setPaginationLinks(req, res, data.pagination);
     return sendData(res, data, cacheMeta(result, { order }), { maxAge: 120 });
@@ -305,7 +306,7 @@ router.get(
   '/:idOrSlug',
   asyncRoute(async (req, res) => {
     const result = await getNovelDetail(req.params.idOrSlug);
-    const { cached, ageMs, ...data } = result;
+    const { cached, stale: _stale, ageMs, ...data } = result;
 
     return sendData(res, data, cacheMeta(result), { maxAge: 180 });
   }),

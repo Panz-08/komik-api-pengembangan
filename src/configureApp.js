@@ -8,9 +8,14 @@ const {
   getNovelDetail,
   listChapters,
   getChapter,
+  getCacheStats: novelCacheStats,
 } = require('./novel/client');
 const { AppError } = require('./lib/errors');
-const { curlIsAvailable, flareSolverrAvailable } = require('./lib/http');
+const {
+  curlIsAvailable,
+  flareSolverrAvailable,
+  cacheStats: httpCacheStats,
+} = require('./lib/http');
 const {
   ALLOWED_ORIGINS,
   AUTH_REQUIRED,
@@ -50,7 +55,8 @@ function docs() {
     endpoints: [
       'GET /api/sources',
       'GET /api/sites',
-      'GET /api/search?q=<judul>&site=<id>&page=1',
+      'GET /api/cache',
+      'GET /api/search?q=<judul>&site=<id>&type=comic|novel|all&sort=relevance&dedupe=1&limit=20',
       'GET /api/comics/:slug?site=<id>',
       'GET /api/comics/:slug/chapters?site=<id>',
       'GET /api/chapters/:chapterId/pages?site=<id>',
@@ -137,6 +143,11 @@ function configureApp(app) {
       sites: registry.sites(),
       novel: NOVEL_SOURCE,
       capabilities: { curl, flareSolverr },
+      cache: {
+        http: httpCacheStats(),
+        comics: registry.cacheStats(),
+        novel: novelCacheStats(),
+      },
       authRequired: AUTH_REQUIRED,
       rateLimit: {
         max: Number(process.env.RATE_LIMIT || 120),
