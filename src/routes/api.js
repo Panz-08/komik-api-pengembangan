@@ -163,6 +163,12 @@ async function enrichComicGenres(items) {
 
 // Batas waktu total satu request gambar (termasuk redirect dan fallback curl).
 const IMAGE_TIMEOUT_MS = Math.max(5000, Number(process.env.IMAGE_TIMEOUT_MS || 30000));
+// Mode quick=1 untuk saran pencarian: jangan menunggu situs yang lambat.
+const parsedQuickTimeout = Number(process.env.SEARCH_QUICK_TIMEOUT_MS || 1500);
+const QUICK_SEARCH_TIMEOUT_MS =
+  Number.isFinite(parsedQuickTimeout) && parsedQuickTimeout >= 300
+    ? Math.floor(parsedQuickTimeout)
+    : 1500;
 
 router.get('/sites', (req, res) => ok(res, registry.sites()));
 
@@ -200,6 +206,7 @@ router.get('/search', async (req, res) => {
     'sort',
   );
   const dedupe = parseBoolean(req.query.dedupe, true, 'dedupe');
+  const quick = parseBoolean(req.query.quick, false, 'quick');
   const sites = parseSiteList(req.query.sites ?? req.query.site);
   const genres = parseGenreParam(req.query.genres ?? req.query.genre);
   const genreMode = parseChoice(
@@ -227,7 +234,12 @@ router.get('/search', async (req, res) => {
     if (type !== 'all' || !sites.length || comicSites.length) {
       tasks.push(
         registry
-          .search(q, comicSites.join(','), page)
+          .search(
+            q,
+            comicSites.join(','),
+            page,
+            quick ? { timeoutMs: QUICK_SEARCH_TIMEOUT_MS } : undefined,
+          )
           .then((data) => {
             collected.push(...data.results.map((comic) => normalizeComicResult(comic, q)));
             siteReport.push(...data.sites);
@@ -295,6 +307,7 @@ router.get('/search', async (req, res) => {
     meta: {
       sort,
       dedupe,
+      quick,
       limit,
       sites: sites.length ? sites : 'all',
       genres: genres.length ? genres : null,

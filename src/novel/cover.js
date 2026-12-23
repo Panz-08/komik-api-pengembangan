@@ -26,9 +26,27 @@ const SCRAPE_ENABLED = process.env.SAKURANOVEL_SCRAPE_COVER !== '0';
 const IS_TEST_RUNNER = Boolean(process.env.NODE_TEST_CONTEXT);
 const BASE_IS_DEFAULT = !process.env.SAKURANOVEL_BASE_URL;
 
+// NovelQi punya mirror cover untuk banyak judul yang juga diterjemahkan
+// Sakuranovel. Dipakai best-effort saat halaman seri Sakuranovel tertutup
+// Cloudflare, dan tetap fallback ke SVG generatif bila tidak ketemu.
+const NOVELQI_DEFAULT_BASE = 'https://novelqi.com';
+const NOVELQI_BASE_URL = String(process.env.NOVELQI_BASE_URL || NOVELQI_DEFAULT_BASE).replace(/\/+$/, '');
+const EXTERNAL_COVER_ENABLED = process.env.SAKURANOVEL_EXTERNAL_COVER !== '0';
+const EXTERNAL_COVER_TTL_MS = 24 * 60 * 60 * 1000;
+const EXTERNAL_COVER_MISS_TTL_MS = 60 * 60 * 1000;
+const EXTERNAL_TIMEOUT_MS = Math.max(
+  800,
+  Number(process.env.SAKURANOVEL_EXTERNAL_TIMEOUT_MS || 2600) || 2600,
+);
+
 const metaCache = new TTLCache({
   max: 1000,
   ttl: COVER_TTL_MS,
+  staleTtl: 0,
+});
+const externalCoverCache = new TTLCache({
+  max: 1000,
+  ttl: EXTERNAL_COVER_TTL_MS,
   staleTtl: 0,
 });
 const titleCache = new Map();
@@ -162,6 +180,133 @@ function isHttpUrl(value) {
   }
 }
 
+function canLookupExternalCover() {
+  if (!SCRAPE_ENABLED || !EXTERNAL_COVER_ENABLED) return false;
+  // Jangan buka koneksi eksternal di test runner kecuali diarahkan ke server tes.
+  if (IS_TEST_RUNNER) {
+    const base = String(process.env.NOVELQI_BASE_URL || '');
+    if (!base || base.replace(/\/+$/, '') === NOVELQI_DEFAULT_BASE) return false;
+  }
+  return true;
+}
+
+function matchTokens(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean);
+}
+
+function matchKey(value, { stripId = false } = {}) {
+  let text = String(value || '').trim();
+  if (stripId) text = text.replace(/-\d+$/, '');
+  const tokens = matchTokens(text);
+  if (tokens[0] === 'the') tokens.shift();
+  return tokens.join('');
+}
+
+function allowedExternalCoverHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  if (host === 'covers.novelqi.com' || host === 'novelqi.com' || host.endsWith('.novelqi.com')) {
+    return true;
+  }
+  if (NOVELQI_BASE_URL !== NOVELQI_DEFAULT_BASE) {
+    try {
+      return new URL(NOVELQI_BASE_URL).hostname.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isTrustedExternalCover(url) {
+  try {
+    const parsed = new URL(String(url || ''));
+    return /^https?:$/.test(parsed.protocol) && allowedExternalCoverHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Pilih cover NovelQi yang judul/slug-nya cocok dengan seri Sakuranovel. */
+function matchNovelQiCover({ slug = '', title = '' } = {}, results = []) {
+  if (!Array.isArray(results) || !results.length) return null;
+  const targetSlug = matchKey(slug);
+  const targetTitle = matchKey(title || titleFromSlug(slug));
+  if (!targetSlug && !targetTitle) return null;
+  for (const item of results) {
+    if (!item || typeof item !== 'object') continue;
+    const coverUrl = typeof item.coverUrl === 'string' ? item.coverUrl.trim() : '';
+    if (!isTrustedExternalCover(coverUrl)) continue;
+    const resultSlug = matchKey(item.slug);
+    const resultSlugBase = matchKey(item.slug, { stripId: true });
+    const resultTitle = matchKey(item.title);
+    if (
+      (targetSlug && (targetSlug === resultSlug || targetSlug === resultSlugBase)) ||
+      (targetTitle && targetTitle === resultTitle)
+    ) {
+      return coverUrl;
+    }
+  }
+  return null;
+}
+
+async function fetchNovelQiCover(slug, title, timeout = EXTERNAL_TIMEOUT_MS) {
+  const query = cleanText(title) || titleFromSlug(slug);
+  const url =
+    `${NOVELQI_BASE_URL}/api/search-novels?q=${encodeURIComponent(query)}&limit=5`;
+  const response = await fetch(url, {
+    method: 'GET',
+    redirect: 'follow',
+    signal: AbortSignal.timeout(Math.max(800, Number(timeout) || EXTERNAL_TIMEOUT_MS)),
+    headers: {
+      Accept: 'application/json',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+        '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    },
+  });
+  if (!response || !response.ok) return null;
+  const data = await response.json().catch(() => null);
+  const results = data && Array.isArray(data.results) ? data.results : [];
+  return matchNovelQiCover({ slug, title: query }, results);
+}
+
+const externalInflight = new Map();
+
+async function resolveExternalCover(slug, { title = '', timeout = EXTERNAL_TIMEOUT_MS } = {}) {
+  const key = String(slug || '').trim().toLowerCase();
+  if (!key || !/^[a-z0-9][a-z0-9-]*$/i.test(key)) return null;
+  if (!canLookupExternalCover()) return null;
+
+  const cached = externalCoverCache.get(key);
+  if (cached) return cached.value;
+  if (externalInflight.has(key)) return externalInflight.get(key);
+
+  const task = (async () => {
+    let cover = null;
+    try {
+      cover = await fetchNovelQiCover(key, title, timeout);
+    } catch {
+      cover = null;
+    }
+    externalCoverCache.set(
+      key,
+      cover,
+      cover ? EXTERNAL_COVER_TTL_MS : EXTERNAL_COVER_MISS_TTL_MS,
+    );
+    return cover;
+  })().finally(() => externalInflight.delete(key));
+
+  externalInflight.set(key, task);
+  return task;
+}
+
 /** Ambil URL + genre dari HTML halaman detail seri (best effort). */
 function parseNovelPage(html, baseUrl = BASE_URL) {
   let cover = '';
@@ -272,16 +417,28 @@ async function resolveNovelMeta(slug, { title = '', timeout = SCRAPE_TIMEOUT_MS 
   if (inflight.has(key)) return inflight.get(key);
 
   const task = (async () => {
-    let meta = { cover: null, genres: [] };
+    let meta = { cover: null, genres: [], coverSource: null };
+    const externalTask = resolveExternalCover(key, {
+      title: title || coverTitle(key),
+      timeout: Math.min(timeout, EXTERNAL_TIMEOUT_MS),
+    });
     try {
       const pageUrl = new URL(`/seri/${encodeURIComponent(key)}/`, `${BASE_URL}/`).href;
       const html = await fetchNovelPage(pageUrl, timeout);
       if (html) {
         const parsed = parseNovelPage(html, pageUrl);
-        meta = { cover: parsed.cover, genres: parsed.genres };
+        meta = {
+          cover: parsed.cover,
+          genres: parsed.genres,
+          coverSource: parsed.cover ? 'sakuranovel' : null,
+        };
       }
     } catch {
-      meta = { cover: null, genres: [] };
+      meta = { cover: null, genres: [], coverSource: null };
+    }
+    if (!meta.cover) {
+      const external = await externalTask;
+      if (external) meta = { ...meta, cover: external, coverSource: 'novelqi' };
     }
     metaCache.set(key, meta, meta.cover || meta.genres.length ? COVER_TTL_MS : COVER_MISS_TTL_MS);
     return meta;
@@ -289,6 +446,29 @@ async function resolveNovelMeta(slug, { title = '', timeout = SCRAPE_TIMEOUT_MS 
 
   inflight.set(key, task);
   return task;
+}
+
+/** URL cover asli terbaik untuk endpoint cover: cache -> mirror -> scrape. */
+async function resolveNovelCover(slug, { title = '', timeout = 1800 } = {}) {
+  const key = String(slug || '').trim().toLowerCase();
+  if (!key) return null;
+  const cached = metaCache.get(key);
+  if (cached && cached.value && cached.value.cover) {
+    return {
+      url: cached.value.cover,
+      source: cached.value.coverSource || 'sakuranovel',
+    };
+  }
+  const external = await resolveExternalCover(key, {
+    title: title || coverTitle(key),
+    timeout: Math.min(EXTERNAL_TIMEOUT_MS, 3200),
+  });
+  if (external) return { url: external, source: 'novelqi' };
+  const meta = await resolveNovelMeta(key, { title, timeout });
+  if (meta && meta.cover) {
+    return { url: meta.cover, source: meta.coverSource || 'sakuranovel' };
+  }
+  return null;
 }
 
 /** Terapkan metadata halaman ke objek novel hasil normalisasi. */
@@ -339,6 +519,10 @@ module.exports = {
   parseNovelPage,
   peekNovelMeta,
   resolveNovelMeta,
+  resolveNovelCover,
+  resolveExternalCover,
+  matchNovelQiCover,
+  isTrustedExternalCover,
   applyNovelMeta,
   fetchCoverBytes,
   rememberNovel,

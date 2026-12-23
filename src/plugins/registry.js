@@ -279,17 +279,23 @@ module.exports = {
   }),
 
   /** Cari di satu situs, beberapa situs, atau semua situs aktif secara paralel. */
-  async search(q, site, page = 1) {
+  async search(q, site, page = 1, options = {}) {
     const requestedSites = parseSiteList(site);
     const targets = requestedSites.length ? requestedSites.map(getPlugin) : enabledPlugins();
     if (!targets.length) {
       throw new AppError('Tidak ada sumber komik yang aktif', 503, 'DISABLED');
     }
 
+    const requestedTimeout = Number(options && options.timeoutMs);
+    const timeoutMs =
+      Number.isFinite(requestedTimeout) && requestedTimeout > 0
+        ? Math.min(SEARCH_TIMEOUT_MS, requestedTimeout)
+        : SEARCH_TIMEOUT_MS;
+
     const started = Date.now();
     const settled = await Promise.allSettled(
       targets.map((p) =>
-        withTimeout(Promise.resolve().then(() => p.search(q, page)), SEARCH_TIMEOUT_MS, p.id),
+        withTimeout(Promise.resolve().then(() => p.search(q, page)), timeoutMs, p.id),
       ),
     );
 
@@ -332,6 +338,7 @@ module.exports = {
         durationMs: Date.now() - started,
         siteCount: targets.length,
         requestedSites,
+        timeoutMs,
       },
     };
   },

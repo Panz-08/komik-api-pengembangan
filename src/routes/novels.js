@@ -12,6 +12,7 @@ const {
 const { parseGenreParam } = require('../lib/search');
 const {
   coverTitle,
+  resolveNovelCover,
   resolveNovelMeta,
   fetchCoverBytes,
   generateCoverSvg,
@@ -213,10 +214,15 @@ router.get(
     }
 
     let real = null;
+    let source = 'sakuranovel';
     try {
-      const meta = await resolveNovelMeta(slug, { timeout: 1800 });
-      if (meta && meta.cover) {
-        real = await fetchCoverBytes(meta.cover, { timeout: 4000 });
+      const resolved = await resolveNovelCover(slug, {
+        title: coverTitle(slug),
+        timeout: 1800,
+      });
+      if (resolved && resolved.url) {
+        source = resolved.source || source;
+        real = await fetchCoverBytes(resolved.url, { timeout: 6000 });
       }
     } catch {
       real = null;
@@ -226,7 +232,7 @@ router.get(
       res.setHeader('Content-Type', real.type);
       res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=604800');
       res.setHeader('Content-Length', String(real.buffer.length));
-      res.setHeader('X-Cover-Source', 'sakuranovel');
+      res.setHeader('X-Cover-Source', source);
       return res.end(real.buffer);
     }
 

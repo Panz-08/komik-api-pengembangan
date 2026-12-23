@@ -15,6 +15,9 @@ const {
   parseNovelPage,
   coverEndpoint,
   escapeXml,
+  matchNovelQiCover,
+  isTrustedExternalCover,
+  resolveExternalCover,
 } = require('../src/novel/cover');
 const { normalizeNovel } = require('../src/novel/client');
 const KomikuAsia = require('../src/plugins/komikuAsia');
@@ -77,6 +80,43 @@ test('parseNovelPage mengambil cover asli dan genre dari HTML seri', () => {
   );
   assert.equal(parsed.cover, 'https://sakuranovel.id/wp-content/uploads/cover.jpg');
   assert.deepEqual(parsed.genres, ['Action', 'Fantasy']);
+});
+
+test('matchNovelQiCover mencocokkan slug/judul dan hanya menyimpan URL tepercaya', () => {
+  const results = [
+    {
+      slug: 'tribulation-of-mysteries-67468',
+      title: 'Tribulation of Mysteries',
+      coverUrl: 'https://covers.novelqi.com/tribulation.jpg',
+    },
+    {
+      slug: 'i-became-the-academy-s-kibitz-villain-66300',
+      title: 'I Became the Academy\u2019s Kibitz Villain',
+      coverUrl: 'https://covers.novelqi.com/kibitz.jpg',
+    },
+    {
+      slug: 'lord-of-the-mysteries-17042',
+      title: 'Lord of the Mysteries',
+      coverUrl: 'https://evil.example/palsu.jpg',
+    },
+  ];
+  assert.equal(
+    matchNovelQiCover({ slug: 'i-became-the-academys-kibitz-villain' }, results),
+    'https://covers.novelqi.com/kibitz.jpg',
+  );
+  assert.equal(
+    matchNovelQiCover({ slug: 'tribulation-of-mysteries' }, results),
+    'https://covers.novelqi.com/tribulation.jpg',
+  );
+  assert.equal(matchNovelQiCover({ slug: 'lord-of-the-mysteries' }, results), null);
+  assert.equal(matchNovelQiCover({ slug: 'judul-lain' }, results), null);
+  assert.equal(isTrustedExternalCover('https://covers.novelqi.com/cover.webp'), true);
+  assert.equal(isTrustedExternalCover('http://127.0.0.1/cover.webp'), false);
+  assert.equal(isTrustedExternalCover('javascript:alert(1)'), false);
+});
+
+test('resolveExternalCover tidak membuka koneksi keluar di test runner default', async () => {
+  assert.equal(await resolveExternalCover('lord-of-the-mysteries'), null);
 });
 
 test('normalizeNovel menyertakan endpoint cover, coverProxy, dan genre', () => {
