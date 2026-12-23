@@ -6,6 +6,7 @@
 const BasePlugin = require('./basePlugin');
 const { AppError } = require('../lib/errors');
 const { cleanText, encodeId, chapterNumber } = require('../lib/util');
+const { cleanGenreList } = require('../lib/search');
 
 const API = 'https://api.shngm.io';
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -53,6 +54,11 @@ class Shinigami extends BasePlugin {
         title: cleanText(x.title),
         cover: x.cover_portrait_url || x.cover_image_url || '',
         url: `${this.host}/manga/detail/${x.manga_id}`,
+        genres: cleanGenreList([
+          ...this._taxonomy(x, 'Genre'),
+          ...(Array.isArray(x.genres) ? x.genres : []),
+        ]),
+        type: this._taxonomy(x, 'Format').join(', ') || undefined,
         status: STATUS[x.status] || undefined,
       }));
     return { comics, page };

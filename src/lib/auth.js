@@ -27,6 +27,9 @@ const AUTH_REQUIRED = API_KEYS.length > 0 || FORCE_KEY;
 
 /** Path yang tetap bisa dibuka tanpa kunci (dokumentasi dan cek kesehatan). */
 const PUBLIC_PATHS = new Set(['/', '/health', '/favicon.ico']);
+// Cover novel dipakai langsung oleh <img>, sehingga harus bisa dibuka tanpa
+// API key (hanya slug aman yang dilayani; isinya gambar SVG/gambar asli).
+const PUBLIC_PATH_PREFIXES = ['/api/novels/cover/'];
 
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -69,7 +72,13 @@ function isValidKey(key) {
 }
 
 function isPublicPath(path) {
-  return PUBLIC_PATHS.has(path);
+  const value = String(path || '');
+  if (PUBLIC_PATHS.has(value)) return true;
+  return PUBLIC_PATH_PREFIXES.some(
+    (prefix) =>
+      value.startsWith(prefix) &&
+      /^[a-z0-9][a-z0-9-]{0,119}$/i.test(value.slice(prefix.length)),
+  );
 }
 
 /**

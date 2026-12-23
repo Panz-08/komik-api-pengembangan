@@ -19,7 +19,12 @@ const { MAX_IMAGE_BYTES, contentLengthTooLarge, formatBytes } = require('../lib/
 const { isValidKey, keyFromRequest, AUTH_REQUIRED } = require('../lib/auth');
 const { signImageUrl, verifyImageRequest } = require('../lib/signedUrl');
 const {
+  GENRES,
   parseSiteList,
+  parseGenreParam,
+  genresMatch,
+  cleanGenreList,
+  normalizeGenreKey,
   scoreTitle,
   sortResults,
   dedupeResults,
@@ -75,6 +80,7 @@ function normalizeComicResult(comic, query) {
     source: comic.site,
     status: comic.status || undefined,
     format: comic.type || undefined,
+    genres: cleanGenreList(comic.genres),
     score: comic.score ?? scored.score,
     matchedTerms: comic.matchedTerms ?? scored.matchedTerms,
     totalTerms: comic.totalTerms ?? scored.totalTerms,
@@ -91,6 +97,9 @@ function normalizeNovelResult(novel, query) {
     url: novel.url,
     description: novel.description || '',
     chapterCount: novel.chapterCount || 0,
+    cover: novel.cover || null,
+    coverProxy: novel.coverProxy || null,
+    genres: cleanGenreList(novel.genres),
     site: 'sakuranovel',
     source: 'Sakuranovel',
     score: scored.score,
@@ -99,10 +108,71 @@ function normalizeNovelResult(novel, query) {
   };
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, Math.max(0, ms));
+    timer.unref?.();
+  });
+}
+
+async function mapLimit(items, limit, fn) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return list;
+  let index = 0;
+  const size = Math.max(1, Math.min(Number(limit) || 1, list.length));
+  const workers = Array.from({ length: size }, async () => {
+    while (index < list.length) {
+      const current = index;
+      index += 1;
+      await fn(list[current], current);
+    }
+  });
+  await Promise.all(workers);
+  return list;
+}
+
+// Sebagian sumber tidak menaruh genre di kartu hasil pencarian, jadi saat
+// filter genre aktif kita lengkapi best-effort dari halaman detail (maks 12
+// kandidat + batas waktu) agar filter tetap berguna tanpa memperlambat request.
+const GENRE_ENRICH_MAX = Math.max(0, Number(process.env.GENRE_ENRICH_MAX || 12));
+const GENRE_ENRICH_BUDGET_MS = Math.max(0, Number(process.env.GENRE_ENRICH_BUDGET_MS || 4500));
+
+async function enrichComicGenres(items) {
+  if (!Array.isArray(items) || !items.length || !GENRE_ENRICH_MAX) return;
+  const candidates = items
+    .filter((item) => item.type === 'comic' && (!item.genres || !item.genres.length))
+    .sort((a, b) => (b.score || 0) - (a.score || 0))
+    .slice(0, GENRE_ENRICH_MAX);
+  if (!candidates.length) return;
+
+  const work = mapLimit(candidates, 4, async (item) => {
+    try {
+      const detail = await registry.comic(item.id, item.site);
+      const genres = cleanGenreList(detail && detail.genres);
+      if (genres.length) item.genres = genres;
+    } catch {
+      // genre opsional; item tanpa genre akan tersaring bila filter aktif
+    }
+  });
+  if (GENRE_ENRICH_BUDGET_MS > 0) {
+    await Promise.race([work, sleep(GENRE_ENRICH_BUDGET_MS)]);
+  } else {
+    await work;
+  }
+}
+
 // Batas waktu total satu request gambar (termasuk redirect dan fallback curl).
 const IMAGE_TIMEOUT_MS = Math.max(5000, Number(process.env.IMAGE_TIMEOUT_MS || 30000));
 
 router.get('/sites', (req, res) => ok(res, registry.sites()));
+
+router.get('/genres', (req, res) => {
+  const items = GENRES.map((name) => ({
+    name,
+    slug: normalizeGenreKey(name).replace(/\s+/g, '-'),
+  }));
+  return ok(res, { items, total: items.length });
+});
 
 router.get('/cache', (req, res) =>
   ok(res, {
@@ -131,6 +201,13 @@ router.get('/search', async (req, res) => {
   );
   const dedupe = parseBoolean(req.query.dedupe, true, 'dedupe');
   const sites = parseSiteList(req.query.sites ?? req.query.site);
+  const genres = parseGenreParam(req.query.genres ?? req.query.genre);
+  const genreMode = parseChoice(
+    req.query.genreMode ?? req.query.genre_mode,
+    ['any', 'all'],
+    'any',
+    'genreMode',
+  );
   const started = Date.now();
 
   const collected = [];
@@ -164,7 +241,13 @@ router.get('/search', async (req, res) => {
 
   if (wantsNovel) {
     tasks.push(
-      searchNovels(q, { page, limit: 20, sort: sort === 'title' ? 'title' : 'relevance' })
+      searchNovels(q, {
+        page,
+        limit: 20,
+        sort: sort === 'title' ? 'title' : 'relevance',
+        genres,
+        genreMode,
+      })
         .then((data) => {
           collected.push(...data.items.map((novel) => normalizeNovelResult(novel, q)));
           siteReport.push({ site: 'sakuranovel', ok: true, count: data.items.length });
@@ -187,7 +270,12 @@ router.get('/search', async (req, res) => {
   if (type === 'novel' && novelError) throw novelError;
   if (type === 'all' && comicError && novelError) throw comicError;
 
-  const deduped = dedupe ? dedupeResults(collected) : collected;
+  if (genres.length) await enrichComicGenres(collected);
+  const filtered = genres.length
+    ? collected.filter((item) => genresMatch(item.genres, genres, genreMode))
+    : collected;
+
+  const deduped = dedupe ? dedupeResults(filtered) : filtered;
   const sorted = sortResults(deduped, sort);
   const results = limit ? sorted.slice(0, limit) : sorted;
   results.forEach((item) => {
@@ -201,7 +289,7 @@ router.get('/search', async (req, res) => {
     type,
     page,
     total: results.length,
-    totalBeforeDedupe: collected.length,
+    totalBeforeDedupe: filtered.length,
     results,
     sites: siteReport,
     meta: {
@@ -209,6 +297,8 @@ router.get('/search', async (req, res) => {
       dedupe,
       limit,
       sites: sites.length ? sites : 'all',
+      genres: genres.length ? genres : null,
+      genreMode: genres.length ? genreMode : null,
       durationMs: Date.now() - started,
       errors: {
         comics: comicError

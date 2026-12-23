@@ -14,6 +14,15 @@ const {
 } = require('./config');
 const { AppError } = require('../lib/errors');
 const { TTLCache } = require('./cache');
+const { imageProxy } = require('../lib/imageUrl');
+const { cleanGenreList, parseGenreParam, genresMatch } = require('../lib/search');
+const {
+  coverEndpoint,
+  rememberNovel,
+  resolveNovelMeta,
+  peekNovelMeta,
+  applyNovelMeta,
+} = require('./cover');
 const {
   stripHtml,
   truncateText,
@@ -29,6 +38,94 @@ const cache = new TTLCache({
   staleTtl: CACHE_STALE_TTL_SECONDS * 1000,
 });
 const inflight = new Map();
+
+async function mapLimit(items, limit, fn) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+  let index = 0;
+  const size = Math.max(1, Math.min(Number(limit) || 1, list.length));
+  const workers = Array.from({ length: size }, async () => {
+    while (index < list.length) {
+      const current = index;
+      index += 1;
+      await fn(list[current], current);
+    }
+  });
+  await Promise.all(workers);
+  return list;
+}
+
+function pickTermCover(term) {
+  const candidates = [
+    term?.cover,
+    term?.coverUrl,
+    term?.image,
+    term?.jetpack_featured_media_url,
+    term?.yoast_head_json?.og_image?.[0]?.url,
+    term?._embedded?.['wp:featuredmedia']?.[0]?.source_url,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && /^https?:\/\//i.test(candidate.trim())) {
+      return candidate.trim();
+    }
+  }
+  return null;
+}
+
+function novelTermGenres(term) {
+  const values = [];
+  for (const field of ['genres', 'genre', 'genreNames']) {
+    if (term && term[field] !== undefined) values.push(term[field]);
+  }
+  const taxonomy = term && term.taxonomy;
+  if (taxonomy && typeof taxonomy === 'object') {
+    for (const key of ['genre', 'genres', 'Genre', 'Genres']) {
+      if (taxonomy[key] !== undefined) values.push(taxonomy[key]);
+    }
+  }
+  const embedded = term && term._embedded && term._embedded['wp:term'];
+  if (Array.isArray(embedded)) {
+    for (const group of embedded) {
+      if (!Array.isArray(group)) continue;
+      for (const item of group) {
+        if (item && /genre/i.test(String(item.taxonomy || ''))) values.push(item.name);
+      }
+    }
+  }
+  return cleanGenreList(values);
+}
+
+async function enrichNovels(items, { resolve = true, budget = 1800, timeout = undefined, concurrency = 6 } = {}) {
+  if (!Array.isArray(items) || !items.length) return items;
+  const pending = [];
+  for (const novel of items) {
+    if (!novel || !novel.slug) continue;
+    const cached = peekNovelMeta(novel.slug);
+    if (cached) {
+      applyNovelMeta(novel, cached);
+    } else if (resolve) {
+      pending.push(novel);
+    }
+  }
+  if (!pending.length) return items;
+
+  const work = mapLimit(pending, concurrency, async (novel) => {
+    try {
+      const meta = await resolveNovelMeta(novel.slug, { title: novel.title, timeout });
+      applyNovelMeta(novel, meta);
+    } catch {
+      // cover/genre opsional; jangan gagalkan data novel
+    }
+  });
+  await Promise.race([work, sleep(Math.max(0, Number(budget) || 0))]);
+  return items;
+}
+
+function filterNovelsByGenre(items, genres, mode = 'any') {
+  const wanted = Array.isArray(genres) ? genres : parseGenreParam(genres);
+  if (!wanted.length) return items;
+  return items.filter((item) => genresMatch(item.genres, wanted, mode));
+}
 
 
 const SOURCE = {
@@ -290,24 +387,37 @@ function chapterNumber(title) {
 
 function normalizeSeriesRef(term) {
   if (!term) return null;
+  const title = stripHtml(term.name || term.title || '');
+  const slug = term.slug || '';
+  const cover = term.cover || (slug ? coverEndpoint(slug) : null);
   return {
     id: Number(term.id) || null,
-    slug: term.slug || '',
-    title: stripHtml(term.name || ''),
+    slug,
+    title,
     url: term.link || term.url || null,
+    cover,
+    coverProxy: term.coverProxy || null,
   };
 }
 
 function normalizeNovel(term) {
-  const slug = term?.slug || '';
+  const rawSlug = term?.slug || '';
+  const slug = rawSlug || String(term?.id || '');
+  const title = stripHtml(term?.name || term?.title || '');
+  const genres = novelTermGenres(term);
+  const realCover = pickTermCover(term);
+  if (slug) rememberNovel(slug, title);
   return {
     id: Number(term?.id) || null,
     slug,
-    title: stripHtml(term?.name || ''),
+    title,
     description: stripHtml(term?.description || ''),
     url: term?.link || null,
     chapterCount: Number(term?.count) || 0,
     source: SOURCE_NAME,
+    genres,
+    cover: coverEndpoint(slug),
+    coverProxy: realCover ? imageProxy(realCover, 'sakuranovel') : null,
     endpoints: {
       detail: `/api/novels/${encodeURIComponent(slug || term?.id)}`,
       chapters: `/api/novels/${encodeURIComponent(slug || term?.id)}/chapters`,
@@ -378,7 +488,7 @@ function pagination(page, limit, total, totalPages) {
   };
 }
 
-async function listNovels({ page = 1, limit = 20, search = '', sort = 'popular' } = {}) {
+async function listNovels({ page = 1, limit = 20, search = '', sort = 'popular', genres = [], genreMode = 'any' } = {}) {
   const selected = SORTS[sort] || SORTS.popular;
   const params = {
     page,
@@ -391,9 +501,11 @@ async function listNovels({ page = 1, limit = 20, search = '', sort = 'popular' 
 
   const result = await request('seri', params, { ttl: 300 });
   const items = Array.isArray(result.data) ? result.data.map(normalizeNovel) : [];
+  await enrichNovels(items, { resolve: true, budget: genres.length ? 3000 : 1200 });
+  const filtered = filterNovelsByGenre(items, genres, genreMode);
 
   return {
-    items,
+    items: filtered,
     pagination: pagination(page, limit, result.total, result.totalPages),
     cached: result.cached,
     ageMs: result.ageMs || 0,
@@ -411,8 +523,10 @@ async function findNovel(idOrSlug) {
         { _fields: SERIES_FIELDS },
         { ttl: 300 },
       );
+      const item = normalizeNovel(result.data);
+      await enrichNovels([item], { resolve: true, budget: 2200 });
       return {
-        item: normalizeNovel(result.data),
+        item,
         cached: result.cached,
         ageMs: result.ageMs || 0,
       };
@@ -433,8 +547,10 @@ async function findNovel(idOrSlug) {
   const term = Array.isArray(result.data) ? result.data[0] : null;
   if (!term) throw notFound('Novel tidak ditemukan');
 
+  const item = normalizeNovel(term);
+  await enrichNovels([item], { resolve: true, budget: 2200 });
   return {
-    item: normalizeNovel(term),
+    item,
     cached: result.cached,
     ageMs: result.ageMs || 0,
   };
@@ -564,7 +680,7 @@ async function getChapter(id, { includeContent = true } = {}) {
         { _fields: SERIES_FIELDS },
         { ttl: 300 },
       );
-      series = term.data;
+      if (term.data && !Array.isArray(term.data)) series = normalizeNovel(term.data);
     } catch {
       // detail chapter tetap bisa dikembalikan walau metadata seri gagal diambil
     }
@@ -588,6 +704,8 @@ async function getChapterNeighbors(id) {
     slug: item.series?.slug || '',
     name: item.series?.title || '',
     link: item.series?.url || null,
+    cover: item.series?.cover || null,
+    coverProxy: item.series?.coverProxy || null,
   };
   const base = {
     seri: seriesId,
@@ -656,7 +774,7 @@ async function getLatestChapters({ page = 1, limit = 20 } = {}) {
         { ttl: 300 },
       );
       if (Array.isArray(terms.data)) {
-        seriesMap = new Map(terms.data.map((term) => [Number(term.id), term]));
+        seriesMap = new Map(terms.data.map((term) => [Number(term.id), normalizeNovel(term)]));
       }
     } catch {
       // daftar chapter tetap berguna tanpa nama seri
@@ -676,7 +794,7 @@ async function getLatestChapters({ page = 1, limit = 20 } = {}) {
   };
 }
 
-async function searchNovels(query, { page = 1, limit = 20, sort = 'relevance' } = {}) {
+async function searchNovels(query, { page = 1, limit = 20, sort = 'relevance', genres = [], genreMode = 'any' } = {}) {
   const selected = SEARCH_SORTS[sort] || SEARCH_SORTS.relevance;
   const result = await request(
     'seri',
@@ -691,8 +809,12 @@ async function searchNovels(query, { page = 1, limit = 20, sort = 'relevance' } 
     { ttl: 120 },
   );
 
+  const items = Array.isArray(result.data) ? result.data.map(normalizeNovel) : [];
+  await enrichNovels(items, { resolve: true, budget: genres.length ? 3000 : 1200 });
+  const filtered = filterNovelsByGenre(items, genres, genreMode);
+
   return {
-    items: Array.isArray(result.data) ? result.data.map(normalizeNovel) : [],
+    items: filtered,
     pagination: pagination(page, limit, result.total, result.totalPages),
     cached: result.cached,
     ageMs: result.ageMs || 0,
@@ -865,4 +987,7 @@ module.exports = {
   isCloudflareChallenge,
   getCacheStats,
   SEARCH_SORTS,
+  enrichNovels,
+  coverEndpoint,
+  generateCoverSvg: require('./cover').generateCoverSvg,
 };

@@ -51,3 +51,72 @@ test('validasi endpoint novel tidak menyentuh sumber', async () => {
     assert.equal(badNeighbors.status, 400);
   });
 });
+
+test('daftar novel memfilter genre lintas alias dan memvalidasi parameter', async () => {
+  const originalFetch = global.fetch;
+  global.fetch = async (url, options) => {
+    const href = String(url);
+    if (href.startsWith('http://127.0.0.1')) return originalFetch(url, options);
+    if (href.includes('/wp-json/wp/v2/seri?')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 11,
+            name: 'Novel Aksi',
+            slug: 'novel-aksi',
+            link: 'https://sakuranovel.id/seri/novel-aksi/',
+            count: 10,
+            taxonomy: { genre: ['Aksi', 'Fantasy'] },
+          },
+          {
+            id: 12,
+            name: 'Novel Cinta',
+            slug: 'novel-cinta',
+            link: 'https://sakuranovel.id/seri/novel-cinta/',
+            count: 8,
+            taxonomy: { genre: ['Romance'] },
+          },
+        ]),
+        {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'x-wp-total': '2',
+            'x-wp-totalpages': '1',
+          },
+        },
+      );
+    }
+    throw new Error(`URL tak terduga: ${href}`);
+  };
+
+  try {
+    await withServer(async (base) => {
+      const res = await fetch(`${base}/api/novels?genre=aksi&limit=20`);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.data.items.length, 1);
+      assert.equal(body.data.items[0].slug, 'novel-aksi');
+      assert.equal(body.data.items[0].cover, '/api/novels/cover/novel-aksi');
+      assert.deepEqual(body.meta.genres, ['Action']);
+
+      const all = await fetch(
+        `${base}/api/novels?genres=${encodeURIComponent('Action,Fantasy')}&genreMode=all`,
+      );
+      assert.equal(all.status, 200);
+      const allBody = await all.json();
+      assert.deepEqual(allBody.data.items.map((item) => item.slug), ['novel-aksi']);
+      assert.equal(allBody.meta.genreMode, 'all');
+
+      const badMode = await fetch(`${base}/api/novels?genre=Action&genreMode=xor`);
+      assert.equal(badMode.status, 400);
+
+      const badGenre = await fetch(
+        `${base}/api/novels?genre=${encodeURIComponent('<script>')}`,
+      );
+      assert.equal(badGenre.status, 400);
+    });
+  } finally {
+    global.fetch = originalFetch;
+  }
+});

@@ -207,3 +207,58 @@ test('health dan cache menampilkan statistik cache', async () => {
     assert.equal(typeof cacheBody.data.comics.size, 'number');
   });
 });
+
+
+test('advanced search memfilter genre lintas komik dan novel', async () => {
+  const restore = patchPlugins({
+    search: (id) => async (query, page) => ({
+      comics: [
+        {
+          id: `${id}-action`,
+          title: `Solo Action ${id}`,
+          cover: '',
+          url: `https://${id}/solo-action`,
+          genres: id === 'shinigami' ? ['Aksi'] : ['Action', 'Adventure'],
+        },
+        {
+          id: `${id}-romance`,
+          title: `Solo Romance ${id}`,
+          cover: '',
+          url: `https://${id}/solo-romance`,
+          genres: ['Romance'],
+        },
+      ],
+      page,
+    }),
+  });
+
+  try {
+    await withServer(async (base) => {
+      const response = await fetch(
+        `${base}/api/search?q=solo&type=comic&genre=aksi&limit=50`,
+      );
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.ok(body.data.results.length > 0);
+      assert.ok(body.data.results.every((item) => item.type === 'comic'));
+      assert.ok(
+        body.data.results.every((item) =>
+          (item.genres || []).some((g) => /^(action|aksi)$/i.test(g)),
+        ),
+      );
+      assert.equal(body.data.meta.genres[0], 'Action');
+      assert.equal(body.data.meta.genreMode, 'any');
+    });
+
+    const bad = await withServer(async (base) => {
+      const response = await fetch(
+        `${base}/api/search?q=solo&type=comic&genre=${encodeURIComponent('<script>')}`,
+      );
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).code, 'BAD_REQUEST');
+    });
+    assert.equal(bad, undefined);
+  } finally {
+    restore();
+  }
+});

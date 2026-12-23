@@ -3,6 +3,7 @@
 const BasePlugin = require('./basePlugin');
 const { AppError } = require('../lib/errors');
 const { toAbs, imgSrc, cleanText } = require('../lib/util');
+const { cleanGenreList } = require('../lib/search');
 
 const SLUG_RE = /\/manga\/([^/?#]+)\/?$/;
 
@@ -23,8 +24,57 @@ class KomikuOrg extends BasePlugin {
       : `/?post_type=manga&s=${q}`;
     // Pencarian ada di subdomain api.komiku.org, tetapi URL komik tetap di komiku.org.
     const { $ } = await this.load(`https://api.komiku.org${path}`);
-    const comics = this.collectComics($, this.host + '/', '.bge a[href*="/manga/"], a[href*="/manga/"]', SLUG_RE)
-      .filter((c) => c.id !== 'page');
+    const base = this.host + '/';
+    const cards = new Map();
+    $('.bge').each((_, el) => {
+      const block = $(el);
+      const link = block.find('a[href*="/manga/"]').first();
+      const href = toAbs(link.attr('href'), base);
+      const match = href.match(SLUG_RE);
+      if (!match) return;
+      const slug = decodeURIComponent(match[1]);
+      const img = block.find('img').first();
+      const title = cleanText(
+        block.find('.kan h3, h3').first().text() || link.attr('title') || img.attr('alt'),
+      );
+      if (!title) return;
+      const info = cleanText(block.find('.tpe1_inf').first().text());
+      const parts = info.split(/\s+/).filter(Boolean);
+      let type = '';
+      if (parts.length && /^(manga|manhwa|manhua|komik|anime)$/i.test(parts[0])) {
+        type = parts.shift();
+      }
+      const rest = parts.join(' ');
+      let genres = [];
+      if (rest) {
+        if (/[,;|]/.test(rest) || /^(slice of life|school life|martial arts|gender bender|sci[- ]?fi|science fiction)$/i.test(rest)) {
+          genres = cleanGenreList(rest);
+        } else {
+          genres = cleanGenreList(rest.split(/\s+/));
+        }
+      }
+      cards.set(slug, {
+        id: slug,
+        site: this.id,
+        title,
+        cover: toAbs(imgSrc(img), base),
+        url: href,
+        genres,
+        type: type || undefined,
+      });
+    });
+    const comics = this.collectComics($, base, '.bge a[href*="/manga/"], a[href*="/manga/"]', SLUG_RE)
+      .filter((c) => c.id !== 'page')
+      .map((comic) => {
+        const extra = cards.get(comic.id);
+        return extra
+          ? {
+              ...comic,
+              genres: comic.genres && comic.genres.length ? comic.genres : extra.genres,
+              type: extra.type,
+            }
+          : comic;
+      });
     return { comics, page };
   }
 

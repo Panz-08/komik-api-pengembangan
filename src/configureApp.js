@@ -55,14 +55,16 @@ function docs() {
     endpoints: [
       'GET /api/sources',
       'GET /api/sites',
+      'GET /api/genres',
       'GET /api/cache',
-      'GET /api/search?q=<judul>&site=<id>&type=comic|novel|all&sort=relevance&dedupe=1&limit=20',
+      'GET /api/search?q=<judul>&site=<id>&type=comic|novel|all&genre=<genre>&genreMode=any|all&sort=relevance&dedupe=1&limit=20',
       'GET /api/comics/:slug?site=<id>',
       'GET /api/comics/:slug/chapters?site=<id>',
       'GET /api/chapters/:chapterId/pages?site=<id>',
       'GET /api/image?url=<url>&site=<id>',
-      'GET /api/novels?page=1&limit=20&sort=popular',
-      'GET /api/novels/search?q=<judul>',
+      'GET /api/novels?page=1&limit=20&sort=popular&genre=<genre>',
+      'GET /api/novels/search?q=<judul>&genre=<genre>',
+      'GET /api/novels/cover/:slug',
       'GET /api/novels/latest',
       'GET /api/novels/random?seed=123',
       'GET /api/novels/:idOrSlug',
@@ -81,6 +83,12 @@ function docs() {
       novels:
         'Bagian novel memakai REST API WordPress publik Sakuranovel. ' +
         'Teks chapter diambil dari field content dan disajikan sebagai paragraf biasa.',
+      covers:
+        'Cover novel tersedia di /api/novels/cover/:slug (publik). Bila cover asli tidak ' +
+        'bisa diambil, endpoint mengembalikan sampul SVG generatif yang deterministik.',
+      genres:
+        'Filter genre menerima nama Indonesia/Inggris dan alias umum, mis. aksi=Action. ' +
+        'genreMode=any (default) atau all.',
       docs: 'Dokumentasi lengkap ada di README.md.',
     },
     auth: AUTH_REQUIRED
@@ -271,9 +279,15 @@ function configureApp(app) {
     res.json(payload);
   });
 
-  // /api/image dipakai <img> untuk banyak gambar sekaligus, jadi tidak ikut rate limit.
+  // /api/image dan cover novel dipakai <img> untuk banyak gambar sekaligus,
+  // jadi keduanya tidak ikut rate limit request data.
   const limiter = rateLimit();
-  app.use('/api', (req, res, next) => (req.path === '/image' ? next() : limiter(req, res, next)));
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/image' || /^\/novels\/cover\/[a-z0-9][a-z0-9-]*$/i.test(req.path)) {
+      return next();
+    }
+    return limiter(req, res, next);
+  });
 
   // Semua endpoint selain dokumentasi/health wajib API key. /api/image punya
   // pemeriksaan sendiri karena harus menerima URL bertanda tangan dari <img>.

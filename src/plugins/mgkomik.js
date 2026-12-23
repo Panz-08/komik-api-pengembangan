@@ -7,6 +7,7 @@
 const BasePlugin = require('./basePlugin');
 const { AppError } = require('../lib/errors');
 const { toAbs, imgSrc, cleanText } = require('../lib/util');
+const { cleanGenreList } = require('../lib/search');
 
 const SLUG_RE = /\/komik\/([^/?#]+)\/?$/;
 
@@ -24,12 +25,59 @@ class MgKomik extends BasePlugin {
     const q = encodeURIComponent(query);
     const path = page > 1 ? `/search/?q=${q}&page=${page}` : `/search/?q=${q}`;
     const { $, url } = await this.load(path);
-    const comics = this.collectComics(
+
+    const cards = new Map();
+    $('article.card, .card').each((_, el) => {
+      const card = $(el);
+      const link = card
+        .find('.card-title a[href*="/komik/"], a.card-cover[href*="/komik/"], a[href*="/komik/"]')
+        .first();
+      const href = toAbs(link.attr('href'), url);
+      const match = href.match(SLUG_RE);
+      if (!match) return;
+      const slug = decodeURIComponent(match[1]);
+      const img = card.find('.card-cover img, img').first();
+      const title = cleanText(
+        card.find('.card-title').first().text() ||
+          link.attr('title') ||
+          img.attr('alt') ||
+          link.text(),
+      );
+      if (!title) return;
+      const genres = cleanGenreList(
+        card
+          .find('.card-genres span, .card-genres a, .genre-list a, .genre-tag')
+          .map((__, node) => cleanText($(node).text()))
+          .get(),
+      );
+      const status = cleanText(card.find('.badge').first().text()).replace(/^status\s*:?\s*/i, '');
+      const type = cleanText(card.find('.card-meta span').first().text()).replace(/^type\s*:?\s*/i, '');
+      cards.set(slug, {
+        id: slug,
+        site: this.id,
+        title,
+        cover: toAbs(imgSrc(img), url),
+        url: href,
+        genres,
+        status: status || undefined,
+        type: type || undefined,
+      });
+    });
+
+    const legacy = this.collectComics(
       $, url,
       '.manga-card a[href*="/komik/"], a.manga-card[href*="/komik/"], a.manga-title-link[href*="/komik/"]',
       SLUG_RE,
     );
-    return { comics, page };
+    for (const comic of legacy) {
+      const existing = cards.get(comic.id);
+      if (!existing) cards.set(comic.id, comic);
+      else {
+        if (!existing.cover && comic.cover) existing.cover = comic.cover;
+        if (!existing.title && comic.title) existing.title = comic.title;
+      }
+    }
+    return { comics: [...cards.values()], page };
   }
 
   async comic(slug) {

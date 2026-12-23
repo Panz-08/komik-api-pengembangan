@@ -18,10 +18,12 @@ REST API WordPress publik Sakuranovel, jadi tidak perlu browser headless.
 - Pencarian komik lintas situs.
 - **Fallback multi-sumber**: kalau situs yang diminta gagal, komik otomatis diambil dari
   situs aktif lain. `site` sekarang opsional untuk endpoint komik.
-- **Pencarian lanjutan**: gabung komik + novel, skor relevansi, dedupe judul, dan filter
-  sumber dalam satu request.
+- **Pencarian lanjutan**: gabung komik + novel, skor relevansi, dedupe judul, filter
+  sumber, serta filter genre lengkap lintas komik & novel (`genre`/`genres`, `genreMode`).
 - Detail komik, daftar chapter, dan URL gambar chapter.
 - Proxy gambar untuk mengakali hotlink protection.
+- Cover novel publik di `/api/novels/cover/:slug` (cover asli best-effort, fallback SVG
+  generatif yang deterministik) plus `coverProxy` bertanda tangan bila cover asli diketahui.
 - Novel Sakuranovel: daftar novel, detail, daftar chapter, chapter terbaru, pencarian,
   genre, dan statistik.
 - Novel acak dan chapter acak dengan `seed` opsional, jadi hasilnya bisa diulang
@@ -109,6 +111,7 @@ Endpoint novel menambahkan `meta` berisi sumber, pembuat, waktu generate, dan st
 | `GET /` | Dokumentasi singkat dalam JSON |
 | `GET /health` | Status API, daftar situs, capability runtime, dan statistik cache |
 | `GET /api/sources` | Daftar sumber komik dan novel |
+| `GET /api/genres` | Katalog genre kanonis yang dipakai filter pencarian (34 genre) |
 | `GET /api/cache` | Statistik cache HTTP, komik, dan novel |
 
 ### Komik
@@ -116,7 +119,7 @@ Endpoint novel menambahkan `meta` berisi sumber, pembuat, waktu generate, dan st
 | Endpoint | Keterangan |
 |----------|------------|
 | `GET /api/sites` | Daftar situs komik |
-| `GET /api/search?q=solo&type=comic\|novel\|all&site=komikindo,shinigami&sort=relevance&dedupe=1&limit=20&page=1` | Pencarian lanjutan lintas sumber. `site` kosong = semua sumber |
+| `GET /api/search?q=solo&type=comic\|novel\|all&site=komikindo,shinigami&genres=Action,Fantasy&genreMode=any&sort=relevance&dedupe=1&limit=20&page=1` | Pencarian lanjutan lintas sumber. `site` kosong = semua sumber. `genre`/`genres` memfilter hasil komik & novel |
 | `GET /api/comics/:slug?site=komikindo` | Detail komik + daftar chapter. `site` opsional; gagal di satu sumber = fallback |
 | `GET /api/comics/:slug/chapters?site=komikindo` | Daftar chapter saja |
 | `GET /api/chapters/:chapterId/pages?site=komikindo` | URL gambar chapter. Situs pemilik dideteksi dari `chapterId` |
@@ -129,9 +132,10 @@ tidak perlu menebak pola URL.
 
 | Endpoint | Keterangan |
 |----------|------------|
-| `GET /api/novels?page=1&limit=20&sort=popular` | Daftar novel. `sort`: `popular`, `newest`, `title` |
+| `GET /api/novels?page=1&limit=20&sort=popular&genre=Action` | Daftar novel. `sort`: `popular`, `newest`, `title`; `genre`/`genres` + `genreMode` untuk filter genre |
 | `GET /api/novels?q=academy` | Cari novel lewat query `q` |
-| `GET /api/novels/search?q=academy` | Pencarian novel |
+| `GET /api/novels/search?q=academy&genres=Action,Fantasy&genreMode=all` | Pencarian novel dengan filter genre |
+| `GET /api/novels/cover/:slug` | Cover novel (publik, tanpa API key). Cover asli best-effort; bila gagal mengembalikan SVG generatif deterministik (`X-Cover-Source: generated`) |
 | `GET /api/novels/latest` | Chapter terbaru dari semua novel |
 | `GET /api/novels/random?seed=123` | Satu novel acak. `seed` opsional agar hasil bisa diulang |
 | `GET /api/novels/:idOrSlug` | Detail novel + chapter pertama/terbaru |
@@ -144,6 +148,13 @@ tidak perlu menebak pola URL.
 | `GET /api/novels/genres` | Tag/genre populer |
 | `GET /api/novels/stats` | Jumlah novel dan chapter |
 | `GET /api/novels/source` | Info sumber novel |
+
+Cover asli Sakuranovel tidak disertakan REST API WordPress dan halaman serinya bisa
+terlindungi Cloudflare. Karena itu endpoint cover selalu mengembalikan gambar: bytes cover
+asli kalau berhasil diambil, atau sampul SVG generatif (judul/slug -> gambar sama) sebagai
+fallback. `coverProxy` (signed `/api/image`) tetap diisi bila URL cover asli diketahui dari
+data term/API. Scrape halaman seri untuk cover/genre bersifat best-effort dan dibatasi waktu;
+matikan dengan `SAKURANOVEL_SCRAPE_COVER=0`.
 
 Pencarian chapter global belum tersedia karena pencarian publik Sakuranovel hanya mengindeks
 seri/novel. Untuk mencari chapter di dalam satu novel, pakai
@@ -270,6 +281,8 @@ Yang diatur lewat env: `CACHE_TTL_SECONDS`, `CACHE_STALE_TTL_SECONDS`,
 | `limit` | tanpa batas | Maksimal hasil akhir (1-100) |
 | `sort` | `relevance` | `relevance`, `title`, `site`, atau `type` |
 | `dedupe` | `1` | Gabungkan judul sama; sumber dicatat di `sources` |
+| `genre` / `genres` | kosong | Satu atau beberapa genre, pisahkan koma (maks 20). Menerima alias Indonesia/Inggris seperti `aksi` -> `Action`, `shonen` -> `Shounen` |
+| `genreMode` | `any` | `any` = cocok salah satu genre, `all` = harus cocok semua genre |
 
 Contoh:
 
@@ -277,9 +290,13 @@ Contoh:
 curl "http://localhost:3000/api/search?q=solo&type=all&limit=10"
 curl "http://localhost:3000/api/search?q=academy&type=novel&sort=title"
 curl "http://localhost:3000/api/search?q=solo&site=komikindo,shinigami&dedupe=1"
+curl "http://localhost:3000/api/search?q=solo&type=all&genres=Action,Fantasy&genreMode=all"
 ```
 
-Setiap hasil punya `score` (0-2), `matchedTerms`, dan `sources` bila dedupe aktif.
+Setiap hasil punya `score` (0-2), `matchedTerms`, `genres`, dan `sources` bila dedupe aktif.
+Kalau filter genre aktif, hasil komik yang belum punya genre dilengkapi best-effort dari
+halaman detail (dibatasi jumlah kandidat dan batas waktu). Daftar genre kanonis ada di
+`GET /api/genres`.
 
 ## Deploy ke Vercel
 
@@ -315,6 +332,10 @@ Environment variable yang biasanya perlu diatur di Vercel:
 | `SAKURANOVEL_CACHE_TTL_SECONDS` | `300` | Cache novel |
 | `SAKURANOVEL_STALE_TTL_SECONDS` | `900` | Jendela stale-while-revalidate novel |
 | `SAKURANOVEL_TIMEOUT_MS` | `12000` | Timeout request novel |
+| `SAKURANOVEL_SCRAPE_COVER` | `1` | Set `0` untuk mematikan scrape best-effort cover/genre novel |
+| `SAKURANOVEL_COVER_TIMEOUT_MS` | `1600` | Batas waktu scrape satu halaman seri novel |
+| `GENRE_ENRICH_MAX` | `12` | Maksimal item komik tanpa genre yang dilengkapi saat filter genre aktif |
+| `GENRE_ENRICH_BUDGET_MS` | `4500` | Batas waktu enrichment genre komik |
 
 Vercel menjalankan app sebagai satu function. Cache in-memory dan rate limit berlaku per
 instance, bukan global. Kalau butuh pembatasan yang lebih serius, pakai Vercel Firewall atau
@@ -341,6 +362,8 @@ Setelah `API_KEYS` diisi:
 - Kirim kunci lewat header `x-api-key` atau `Authorization: Bearer <kunci>`.
 - `/api/image` tetap bisa dipakai `<img>` karena URL-nya ditandatangani otomatis dan
   kedaluwarsa sesuai `IMAGE_URL_TTL_SECONDS`.
+- `/api/novels/cover/:slug` juga publik (hanya slug aman) supaya cover novel bisa langsung
+  dipakai tag `<img>` tanpa API key.
 - `/` dan `/health` tetap terbuka supaya mudah dicek, tetapi tidak mengembalikan data komik/novel.
 
 Contoh:

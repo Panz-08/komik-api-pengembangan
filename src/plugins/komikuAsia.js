@@ -7,6 +7,7 @@
 const BasePlugin = require('./basePlugin');
 const { AppError } = require('../lib/errors');
 const { toAbs, cleanText, encodeId, chapterNumber } = require('../lib/util');
+const { cleanGenreList } = require('../lib/search');
 
 const SLUG_RE = /\/manga\/([^/?#]+)\/?$/;
 
@@ -104,6 +105,7 @@ class KomikuAsia extends BasePlugin {
         title: cleanText(x.title),
         cover: toAbs(x.coverUrl, this.host + '/'),
         url: `${this.host}/manga/${x.slug}`,
+        genres: cleanGenreList(x.genres || x.genre),
         type: x.type || undefined,
         status: x.status || undefined,
       }));

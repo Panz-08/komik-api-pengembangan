@@ -9,6 +9,13 @@ const {
   parseLimit,
   parseOrder,
 } = require('../novel/util');
+const { parseGenreParam } = require('../lib/search');
+const {
+  coverTitle,
+  resolveNovelMeta,
+  fetchCoverBytes,
+  generateCoverSvg,
+} = require('../novel/cover');
 const {
   SOURCE,
   listNovels,
@@ -97,6 +104,21 @@ function parseSort(value) {
   return sort;
 }
 
+function parseGenreMode(value) {
+  if (value === undefined || value === null || value === '') return 'any';
+  const mode = String(value).trim().toLowerCase();
+  if (mode !== 'any' && mode !== 'all') {
+    throw badRequest('genreMode harus "any" atau "all"');
+  }
+  return mode;
+}
+
+function parseGenreFilters(query) {
+  const genres = parseGenreParam(query.genres ?? query.genre);
+  const genreMode = parseGenreMode(query.genreMode ?? query.genre_mode ?? query.mode);
+  return { genres, genreMode };
+}
+
 function parseSeed(value) {
   if (value === undefined || value === null || value === '') return null;
   const text = String(value).trim();
@@ -126,14 +148,23 @@ router.get(
     const limit = parseLimit(req.query.limit, 20, 100);
     const search = cleanSearch(req.query.q ?? req.query.search ?? '');
     const sort = parseSort(req.query.sort);
+    const { genres, genreMode } = parseGenreFilters(req.query);
 
-    const result = await listNovels({ page, limit, search, sort });
+    const result = await listNovels({ page, limit, search, sort, genres, genreMode });
     const { cached, stale: _stale, ageMs, ...data } = result;
 
     setPaginationLinks(req, res, data.pagination);
-    return sendData(res, data, cacheMeta(result, { query: search || null, sort }), {
-      maxAge: 300,
-    });
+    return sendData(
+      res,
+      data,
+      cacheMeta(result, {
+        query: search || null,
+        sort,
+        genres: genres.length ? genres : null,
+        genreMode: genres.length ? genreMode : null,
+      }),
+      { maxAge: 300 },
+    );
   }),
 );
 
@@ -146,12 +177,69 @@ router.get(
 
     const page = parsePage(req.query.page, 1);
     const limit = parseLimit(req.query.limit, 20, 50);
+    const rawSort = String(req.query.sort || 'relevance').toLowerCase();
+    const sort = ['relevance', 'popular', 'newest', 'title'].includes(rawSort)
+      ? rawSort
+      : (() => {
+          throw badRequest('sort harus "relevance", "popular", "newest", atau "title"');
+        })();
+    const { genres, genreMode } = parseGenreFilters(req.query);
 
-    const result = await searchNovels(query, { page, limit });
+    const result = await searchNovels(query, { page, limit, sort, genres, genreMode });
     const { cached, stale: _stale, ageMs, ...data } = result;
 
     setPaginationLinks(req, res, data.pagination);
-    return sendData(res, data, cacheMeta(result, { query }), { maxAge: 120 });
+    return sendData(
+      res,
+      data,
+      cacheMeta(result, {
+        query,
+        sort,
+        genres: genres.length ? genres : null,
+        genreMode: genres.length ? genreMode : null,
+      }),
+      { maxAge: 120 },
+    );
+  }),
+);
+
+/** GET /api/novels/cover/:slug */
+router.get(
+  '/cover/:slug',
+  asyncRoute(async (req, res) => {
+    const slug = String(req.params.slug || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{0,119}$/i.test(slug)) {
+      throw badRequest('Slug novel tidak valid');
+    }
+
+    let real = null;
+    try {
+      const meta = await resolveNovelMeta(slug, { timeout: 1800 });
+      if (meta && meta.cover) {
+        real = await fetchCoverBytes(meta.cover, { timeout: 4000 });
+      }
+    } catch {
+      real = null;
+    }
+
+    if (real && real.buffer && real.buffer.length) {
+      res.setHeader('Content-Type', real.type);
+      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=604800');
+      res.setHeader('Content-Length', String(real.buffer.length));
+      res.setHeader('X-Cover-Source', 'sakuranovel');
+      return res.end(real.buffer);
+    }
+
+    const svg = generateCoverSvg({ title: coverTitle(slug), slug });
+    const buffer = Buffer.from(svg, 'utf8');
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader(
+      'Cache-Control',
+      'public, max-age=3600, s-maxage=86400, stale-while-revalidate=600',
+    );
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('X-Cover-Source', 'generated');
+    return res.end(buffer);
   }),
 );
 
