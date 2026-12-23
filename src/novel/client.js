@@ -502,6 +502,44 @@ async function listChapters(idOrSlug, { page = 1, limit = 50, order = 'desc' } =
   };
 }
 
+/**
+ * Cari chapter di dalam satu novel lewat parameter `search` WordPress.
+ * Hasilnya tetap dibatasi pada seri yang diminta dan mendukung paginasi.
+ */
+async function searchChapters(idOrSlug, query, { page = 1, limit = 20, order = 'desc' } = {}) {
+  const keyword = String(query || '').replace(/\s+/g, ' ').trim();
+  if (!keyword) throw badRequest('Kata kunci pencarian chapter wajib diisi');
+
+  const { item: novel } = await findNovel(idOrSlug);
+  const result = await request(
+    'posts',
+    {
+      seri: novel.id,
+      search: keyword,
+      page,
+      per_page: limit,
+      orderby: 'date',
+      order: order === 'asc' ? 'asc' : 'desc',
+      _fields: CHAPTER_LIST_FIELDS,
+    },
+    { ttl: 120 },
+  );
+
+  const seriesRef = { ...novel, name: novel.title };
+  const items = Array.isArray(result.data)
+    ? result.data.map((post) => normalizeChapter(post, seriesRef))
+    : [];
+
+  return {
+    novel,
+    query: keyword,
+    items,
+    pagination: pagination(page, limit, result.total, result.totalPages),
+    cached: result.cached,
+    ageMs: result.ageMs || 0,
+  };
+}
+
 async function getChapter(id, { includeContent = true } = {}) {
   const numericId = Number.parseInt(String(id), 10);
   if (!Number.isInteger(numericId) || numericId <= 0) {
@@ -807,6 +845,7 @@ module.exports = {
   findNovel,
   getNovelDetail,
   listChapters,
+  searchChapters,
   getChapter,
   getChapterNeighbors,
   getLatestChapters,

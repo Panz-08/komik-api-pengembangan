@@ -67,6 +67,7 @@ function docs() {
       'GET /api/novels/random?seed=123',
       'GET /api/novels/:idOrSlug',
       'GET /api/novels/:idOrSlug/chapters',
+      'GET /api/novels/:idOrSlug/chapters/search?q=<kata>',
       'GET /api/novels/:idOrSlug/random-chapter?seed=123',
       'GET /api/novels/chapters/:id?content=1',
       'GET /api/novels/chapters/:id/neighbors',

@@ -14,6 +14,7 @@ const {
   listNovels,
   getNovelDetail,
   listChapters,
+  searchChapters,
   getChapter,
   getChapterNeighbors,
   getLatestChapters,
@@ -282,6 +283,25 @@ router.get(
     return sendData(res, item, cacheMeta(result, { content: includeContent }), {
       maxAge: 600,
     });
+  }),
+);
+
+/** GET /api/novels/:idOrSlug/chapters/search?q=kata&page=1&limit=20&order=desc */
+router.get(
+  '/:idOrSlug/chapters/search',
+  asyncRoute(async (req, res) => {
+    const query = cleanSearch(req.query.q ?? req.query.search ?? '');
+    if (!query) throw badRequest('Parameter q wajib diisi');
+
+    const page = parsePage(req.query.page, 1);
+    const limit = parseLimit(req.query.limit, 20, 100);
+    const order = parseOrder(req.query.order, 'desc');
+
+    const result = await searchChapters(req.params.idOrSlug, query, { page, limit, order });
+    const { cached, stale: _stale, ageMs, ...data } = result;
+
+    setPaginationLinks(req, res, data.pagination);
+    return sendData(res, data, cacheMeta(result, { query, order }), { maxAge: 120 });
   }),
 );
 
