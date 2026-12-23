@@ -136,6 +136,7 @@ tidak perlu menebak pola URL.
 | `GET /api/novels/random?seed=123` | Satu novel acak. `seed` opsional agar hasil bisa diulang |
 | `GET /api/novels/:idOrSlug` | Detail novel + chapter pertama/terbaru |
 | `GET /api/novels/:idOrSlug/chapters?page=1&limit=50&order=desc` | Daftar chapter |
+| `GET /api/novels/:idOrSlug/chapters/search?q=academy&page=1&limit=20&order=desc` | Cari chapter di dalam satu novel lewat kata kunci |
 | `GET /api/novels/:idOrSlug/random-chapter?seed=123` | Satu chapter acak dari novel tertentu |
 | `GET /api/novels/chapters/:id` | Satu chapter + excerpt + teks lengkap (`paragraphs`) |
 | `GET /api/novels/chapters/:id?content=0` | Metadata + excerpt saja, tanpa teks lengkap |
@@ -145,8 +146,10 @@ tidak perlu menebak pola URL.
 | `GET /api/novels/source` | Info sumber novel |
 
 Pencarian chapter global belum tersedia karena pencarian publik Sakuranovel hanya mengindeks
-seri/novel. Kalau butuh mencari chapter, ambil daftar chapter dari satu novel lalu filter di
-sisi client.
+seri/novel. Untuk mencari chapter di dalam satu novel, pakai
+`GET /api/novels/:idOrSlug/chapters/search?q=kata`. Endpoint ini meneruskan kata kunci ke
+parameter `search` WordPress dengan filter `seri`, jadi hasilnya tetap dibatasi pada novel
+tersebut dan mendukung `page`, `limit` (maks 100), serta `order=asc|desc`.
 
 ## Contoh
 
@@ -161,6 +164,7 @@ curl "http://localhost:3000/api/novels?limit=5&sort=popular"
 curl "http://localhost:3000/api/novels/search?q=academy"
 curl "http://localhost:3000/api/novels/the-victim-of-the-academy"
 curl "http://localhost:3000/api/novels/the-victim-of-the-academy/chapters?limit=10&order=desc"
+curl "http://localhost:3000/api/novels/the-victim-of-the-academy/chapters/search?q=academy"
 curl "http://localhost:3000/api/novels/chapters/421269"
 curl "http://localhost:3000/api/novels/chapters/421269?content=0"
 curl "http://localhost:3000/api/novels/chapters/421269/neighbors"
