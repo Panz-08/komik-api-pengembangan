@@ -57,7 +57,7 @@ test('mgkomik: comic memakai og:image dan chapters', async () => {
   assert.strictEqual(c.chapters[0].number, 2);
 });
 
-test('mgkomik: daftar chapter baru hanya milik komik ini', async () => {
+test('mgkomik: daftar chapter baru memuat semua chapter tanpa filter slug', async () => {
   const p = withHtml(new MgKomik(), `
     <h1 class="manga-title">Isekai Cheat Survival Meshi</h1>
     <a id="readBtn" href="https://web1.mgkomik.cc/komik/isekai-cheat-survival-meshi/chapter-1/">
@@ -66,7 +66,7 @@ test('mgkomik: daftar chapter baru hanya milik komik ini', async () => {
     <ul class="ch-list" id="chList">
       <li><a href="https://web1.mgkomik.cc/komik/isekai-cheat-survival-meshi/chapter-2/">
         <span class="ch-name">Chapter 2</span><time>2 hari lalu</time></a></li>
-      <li><a href="https://web1.mgkomik.cc/komik/isekai-cheat-survival-meshi/chapter-1/">
+      <li><a href="https://web1.mgkomik.cc/komik/slug-lain/chapter-1/">
         <span class="ch-name">Chapter 1</span><time>3 hari lalu</time></a></li>
     </ul>
     <aside class="sidebar">
@@ -77,7 +77,7 @@ test('mgkomik: daftar chapter baru hanya milik komik ini', async () => {
 
   const c = await p.comic('isekai-cheat-survival-meshi');
   assert.deepStrictEqual(c.chapters.map((ch) => ch.title), ['Chapter 2', 'Chapter 1']);
-  assert.ok(c.chapters.every((ch) => ch.url.includes('/komik/isekai-cheat-survival-meshi/chapter-')));
+  assert.ok(c.chapters.some((ch) => ch.url.includes('/komik/slug-lain/chapter-1/')));
   assert.ok(!c.chapters.some((ch) => ch.title.includes('Mulai Baca')));
 });
 

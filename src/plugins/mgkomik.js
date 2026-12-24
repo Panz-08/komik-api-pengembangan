@@ -100,30 +100,14 @@ class MgKomik extends BasePlugin {
     const genres = $('.genre-list a.genre-tag, .genre-tag')
       .map((_, el) => cleanText($(el).text())).get().filter(Boolean);
 
-    // Halaman komik sekarang memuat daftar chapter sendiri di #chList, tapi
-    // juga memuat kartu chapter komik lain di sidebar. Batasi ke link milik
-    // slug ini supaya daftar chapter tidak tercampur komik lain.
-    const ownSlug = String(slug || '').toLowerCase();
-    const ownChapter = (chapterUrl) => {
-      try {
-        const pathname = new URL(chapterUrl).pathname.toLowerCase();
-        return (
-          pathname.includes(`/komik/${ownSlug}/chapter-`) ||
-          pathname.includes(`/${ownSlug}/chapter-`)
-        );
-      } catch {
-        return false;
-      }
-    };
+    // Ambil semua chapter dari daftar utama tanpa filter slug: sebagian
+    // komik memakai slug chapter yang berbeda dari slug halaman komiknya.
     let chapters = this.collectChapters(
       $, url,
       '#chList a, ul.ch-list a, .ch-list a, #chapterList a.chapter-link, .chapter-list a.chapter-link, a.chapter-link',
-      { filter: ownChapter },
     );
     if (!chapters.length) {
-      chapters = this.collectChapters($, url, 'a[href*="/chapter-"]', {
-        filter: ownChapter,
-      });
+      chapters = this.collectChapters($, url, 'a[href*="/chapter-"]');
     }
 
     return {
