@@ -115,6 +115,77 @@ test('matchNovelQiCover mencocokkan slug/judul dan hanya menyimpan URL tepercaya
   assert.equal(isTrustedExternalCover('javascript:alert(1)'), false);
 });
 
+test('matchNovelQiCover menerima judul panjang/berimbuhan selama judul target cocok', () => {
+  const cover = (name) => `https://covers.novelqi.com/${name}.jpg`;
+  assert.equal(
+    matchNovelQiCover(
+      { slug: 'my-dating-sim-came-to-life', title: 'My Dating Sim Came to Life' },
+      [
+        {
+          slug: 'my-dating-sim-came-to-life-now-they-want-me-to-take-responsibility',
+          title: 'My Dating Sim Came to Life?! Now They Want Me to Take Responsibility',
+          coverUrl: cover('dating-sim'),
+        },
+      ],
+    ),
+    cover('dating-sim'),
+  );
+  assert.equal(
+    matchNovelQiCover(
+      {
+        slug: 'after-hearing-my-inner-thoughts-the-heroines-keep-flirting-with-me',
+        title: 'After Hearing My Inner Thoughts, the Heroines Keep Flirting with Me',
+      },
+      [
+        {
+          slug: 'villain-after-hearing-my-inner-thoughts-the-heroines-keep-flirting-with-me-114804',
+          title:
+            'Villain: After Hearing My Inner Thoughts, the Heroines Keep Flirting With Me',
+          coverUrl: cover('inner-thoughts'),
+        },
+      ],
+    ),
+    cover('inner-thoughts'),
+  );
+  assert.equal(
+    matchNovelQiCover(
+      { slug: 'rebirth-into-aunties-shared-apartment' },
+      [
+        {
+          slug: 'rebirth-into-auntie-s-shared-apartment-the-system-insists-it-s-the-joyous-sect-110837',
+          title: 'Rebirth into Auntie’s Shared Apartment, the System Insists It’s the Joyous Sect',
+          coverUrl: cover('auntie'),
+        },
+      ],
+    ),
+    cover('auntie'),
+  );
+  assert.equal(
+    matchNovelQiCover(
+      { slug: 'hell-mode-yarikomi-suki-no-gamer-wa-hai-settei-no-isekai-de-musou-suru' },
+      [
+        {
+          slug: 'hellmode-a-hardcore-gamer-becomes-peerless-in-another-world-with-retro-game-settings',
+          title:
+            'Hellmode ~A Hardcore Gamer Becomes Peerless in Another World with Retro Game Settings~',
+          coverUrl: cover('hellmode'),
+        },
+      ],
+    ),
+    cover('hellmode'),
+  );
+  assert.equal(
+    matchNovelQiCover({ slug: 'isekai-walking' }, [
+      {
+        slug: 'walking-daddy-66264',
+        title: 'Walking Daddy',
+        coverUrl: cover('walking-daddy'),
+      },
+    ]),
+    null,
+  );
+});
+
 test('resolveExternalCover tidak membuka koneksi keluar di test runner default', async () => {
   assert.equal(await resolveExternalCover('lord-of-the-mysteries'), null);
 });

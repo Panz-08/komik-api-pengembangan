@@ -31,9 +31,17 @@ const BASE_IS_DEFAULT = !process.env.SAKURANOVEL_BASE_URL;
 // Cloudflare, dan tetap fallback ke SVG generatif bila tidak ketemu.
 const NOVELQI_DEFAULT_BASE = 'https://novelqi.com';
 const NOVELQI_BASE_URL = String(process.env.NOVELQI_BASE_URL || NOVELQI_DEFAULT_BASE).replace(/\/+$/, '');
+const INDOWEBNOVEL_DEFAULT_BASE = 'https://indowebnovel.id';
+const INDOWEBNOVEL_BASE_URL = String(
+  process.env.INDOWEBNOVEL_BASE_URL || INDOWEBNOVEL_DEFAULT_BASE,
+).replace(/\/+$/, '');
+const MEIONOVELS_DEFAULT_BASE = 'https://meionovels.com';
+const MEIONOVELS_BASE_URL = String(
+  process.env.MEIONOVELS_BASE_URL || MEIONOVELS_DEFAULT_BASE,
+).replace(/\/+$/, '');
 const EXTERNAL_COVER_ENABLED = process.env.SAKURANOVEL_EXTERNAL_COVER !== '0';
 const EXTERNAL_COVER_TTL_MS = 24 * 60 * 60 * 1000;
-const EXTERNAL_COVER_MISS_TTL_MS = 60 * 60 * 1000;
+const EXTERNAL_COVER_MISS_TTL_MS = 30 * 60 * 1000;
 const EXTERNAL_TIMEOUT_MS = Math.max(
   800,
   Number(process.env.SAKURANOVEL_EXTERNAL_TIMEOUT_MS || 2600) || 2600,
@@ -180,12 +188,40 @@ function isHttpUrl(value) {
   }
 }
 
-function canLookupExternalCover() {
+function sourceBaseUrl(source) {
+  if (source === 'novelqi') return NOVELQI_BASE_URL;
+  if (source === 'indowebnovel') return INDOWEBNOVEL_BASE_URL;
+  if (source === 'meionovels') return MEIONOVELS_BASE_URL;
+  return '';
+}
+
+function baseHost(value) {
+  try {
+    return new URL(value).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+function canLookupExternalCover(source = 'novelqi') {
   if (!SCRAPE_ENABLED || !EXTERNAL_COVER_ENABLED) return false;
-  // Jangan buka koneksi eksternal di test runner kecuali diarahkan ke server tes.
+  // Jangan buka koneksi eksternal di test runner kecuali mirror itu diarahkan
+  // ke server tes lewat env base URL masing-masing.
   if (IS_TEST_RUNNER) {
-    const base = String(process.env.NOVELQI_BASE_URL || '');
-    if (!base || base.replace(/\/+$/, '') === NOVELQI_DEFAULT_BASE) return false;
+    const base = String(process.env[
+      source === 'novelqi'
+        ? 'NOVELQI_BASE_URL'
+        : source === 'indowebnovel'
+          ? 'INDOWEBNOVEL_BASE_URL'
+          : 'MEIONOVELS_BASE_URL'
+    ] || '');
+    const def =
+      source === 'novelqi'
+        ? NOVELQI_DEFAULT_BASE
+        : source === 'indowebnovel'
+          ? INDOWEBNOVEL_DEFAULT_BASE
+          : MEIONOVELS_DEFAULT_BASE;
+    if (!base || base.replace(/\/+$/, '') === def) return false;
   }
   return true;
 }
@@ -195,116 +231,479 @@ function matchTokens(value) {
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/[’'`]/g, '')
+    .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
     .split(' ')
     .filter(Boolean);
 }
 
+function keyTokens(value) {
+  const tokens = matchTokens(value);
+  if (tokens[0] === 'the') tokens.shift();
+  return tokens;
+}
+
 function matchKey(value, { stripId = false } = {}) {
   let text = String(value || '').trim();
   if (stripId) text = text.replace(/-\d+$/, '');
-  const tokens = matchTokens(text);
-  if (tokens[0] === 'the') tokens.shift();
-  return tokens.join('');
+  return keyTokens(text).join('');
 }
 
-function allowedExternalCoverHost(hostname) {
-  const host = String(hostname || '').toLowerCase();
-  if (host === 'covers.novelqi.com' || host === 'novelqi.com' || host.endsWith('.novelqi.com')) {
+function allowedExternalCoverHost(hostname, source = '') {
+  const host = String(hostname || '').toLowerCase().replace(/^www\./, '');
+  if (!host) return false;
+
+  const matchSource = (name) => {
+    const base = sourceBaseUrl(name);
+    if (!base) return false;
+    const target = baseHost(base);
+    if (!target) return false;
+    return host === target || host.endsWith(`.${target}`);
+  };
+
+  if (source) return matchSource(source);
+  if (
+    host === 'covers.novelqi.com' ||
+    host === 'novelqi.com' ||
+    host.endsWith('.novelqi.com')
+  ) {
     return true;
   }
-  if (NOVELQI_BASE_URL !== NOVELQI_DEFAULT_BASE) {
-    try {
-      return new URL(NOVELQI_BASE_URL).hostname.toLowerCase() === host;
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return (
+    matchSource('novelqi') ||
+    matchSource('indowebnovel') ||
+    matchSource('meionovels')
+  );
 }
 
-function isTrustedExternalCover(url) {
+function isTrustedExternalCover(url, source = '') {
   try {
     const parsed = new URL(String(url || ''));
-    return /^https?:$/.test(parsed.protocol) && allowedExternalCoverHost(parsed.hostname);
+    return (
+      /^https?:$/.test(parsed.protocol) &&
+      allowedExternalCoverHost(parsed.hostname, source)
+    );
   } catch {
     return false;
   }
 }
 
+function tokenSequenceIn(needle, haystack) {
+  if (!needle.length || needle.length > haystack.length) return false;
+  if (needle.length < 2 || needle.join('').length < 8) return false;
+  const end = haystack.length - needle.length;
+  for (let start = 0; start <= end; start += 1) {
+    let ok = true;
+    for (let offset = 0; offset < needle.length; offset += 1) {
+      if (haystack[start + offset] !== needle[offset]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+function commonPrefixLength(a, b) {
+  const max = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < max && a[i] === b[i]) i += 1;
+  return i;
+}
+
+function resultSlugTokens(slug) {
+  const tokens = keyTokens(String(slug || '').replace(/-\d+$/, ''));
+  if (tokens.length && /^\d+$/.test(tokens[tokens.length - 1])) tokens.pop();
+  return tokens;
+}
+
+/** Skor kecocokan hasil mirror: 1 exact, 2 judul target ada di hasil, 3 prefix judul. */
+function mirrorMatchTier(target = {}, item = {}) {
+  if (!item || typeof item !== 'object') return 0;
+  const slugText = String(target.slug || '');
+  const titleText = String(target.title || titleFromSlug(slugText));
+  const targetSlugKey = matchKey(slugText);
+  const targetTitleKey = matchKey(titleText);
+  const resultSlugKey = matchKey(item.slug);
+  const resultSlugBase = matchKey(item.slug, { stripId: true });
+  const resultTitleKey = matchKey(item.title);
+
+  if (!resultSlugKey && !resultTitleKey) return 0;
+  if (
+    (targetSlugKey && (targetSlugKey === resultSlugKey || targetSlugKey === resultSlugBase)) ||
+    (targetSlugKey && targetSlugKey === resultTitleKey) ||
+    (targetTitleKey &&
+      (targetTitleKey === resultTitleKey ||
+        targetTitleKey === resultSlugKey ||
+        targetTitleKey === resultSlugBase))
+  ) {
+    return 1;
+  }
+
+  const targetSlugTokens = keyTokens(slugText);
+  const targetTitleTokens = keyTokens(titleText);
+  const resultSlugToks = resultSlugTokens(item.slug);
+  const resultTitleToks = keyTokens(item.title);
+  if (
+    tokenSequenceIn(targetSlugTokens, resultSlugToks) ||
+    tokenSequenceIn(targetSlugTokens, resultTitleToks) ||
+    tokenSequenceIn(targetTitleTokens, resultSlugToks) ||
+    tokenSequenceIn(targetTitleTokens, resultTitleToks)
+  ) {
+    return 2;
+  }
+
+  // Mirror kadang menggabungkan kata ("Hell Mode" -> "Hellmode") atau
+  // menyingkat judul; cukup cocokkan awalan kunci yang panjang.
+  for (const a of [targetSlugKey, targetTitleKey]) {
+    if (a.length < 12) continue;
+    for (const b of [resultSlugKey, resultSlugBase, resultTitleKey]) {
+      if (b.length < 12) continue;
+      if (commonPrefixLength(a, b) >= 8) return 3;
+    }
+  }
+  return 0;
+}
+
+function bestMirrorMatch(target, results) {
+  if (!Array.isArray(results) || !results.length) return null;
+  let best = null;
+  results.forEach((item, index) => {
+    if (!item || typeof item !== 'object') return;
+    const tier = mirrorMatchTier(target, item);
+    if (!tier) return;
+    if (!best || tier < best.tier || (tier === best.tier && index < best.index)) {
+      best = { item, tier, index };
+    }
+  });
+  return best;
+}
+
 /** Pilih cover NovelQi yang judul/slug-nya cocok dengan seri Sakuranovel. */
 function matchNovelQiCover({ slug = '', title = '' } = {}, results = []) {
   if (!Array.isArray(results) || !results.length) return null;
-  const targetSlug = matchKey(slug);
-  const targetTitle = matchKey(title || titleFromSlug(slug));
-  if (!targetSlug && !targetTitle) return null;
-  for (const item of results) {
-    if (!item || typeof item !== 'object') continue;
+  let best = null;
+  results.forEach((item, index) => {
+    if (!item || typeof item !== 'object') return;
     const coverUrl = typeof item.coverUrl === 'string' ? item.coverUrl.trim() : '';
-    if (!isTrustedExternalCover(coverUrl)) continue;
-    const resultSlug = matchKey(item.slug);
-    const resultSlugBase = matchKey(item.slug, { stripId: true });
-    const resultTitle = matchKey(item.title);
-    if (
-      (targetSlug && (targetSlug === resultSlug || targetSlug === resultSlugBase)) ||
-      (targetTitle && targetTitle === resultTitle)
-    ) {
-      return coverUrl;
+    if (!isTrustedExternalCover(coverUrl, 'novelqi')) return;
+    const tier = mirrorMatchTier({ slug, title }, item);
+    if (!tier) return;
+    if (!best || tier < best.tier || (tier === best.tier && index < best.index)) {
+      best = { coverUrl, tier, index };
+    }
+  });
+  return best ? best.coverUrl : null;
+}
+
+const MIRROR_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
+  '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+async function fetchJson(url, timeout = EXTERNAL_TIMEOUT_MS) {
+  const response = await fetch(url, {
+    method: 'GET',
+    redirect: 'follow',
+    signal: AbortSignal.timeout(Math.max(800, Number(timeout) || EXTERNAL_TIMEOUT_MS)),
+    headers: { Accept: 'application/json', 'User-Agent': MIRROR_UA },
+  });
+  if (!response || !response.ok) return null;
+  return response.json().catch(() => null);
+}
+
+async function fetchTextHead(url, { timeout = EXTERNAL_TIMEOUT_MS, maxBytes = 260000 } = {}) {
+  const response = await fetch(url, {
+    method: 'GET',
+    redirect: 'follow',
+    signal: AbortSignal.timeout(Math.max(800, Number(timeout) || EXTERNAL_TIMEOUT_MS)),
+    headers: {
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'id-ID,id;q=0.9,en;q=0.8',
+      'User-Agent': MIRROR_UA,
+    },
+  });
+  if (!response || !response.ok) return '';
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    return (await response.text().catch(() => '')).slice(0, maxBytes);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (size < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      chunks.push(Buffer.from(value));
+      size += value.byteLength;
+    }
+  } catch {
+    // Kalau koneksi putus setelah <head> terbaca, tetap coba parse.
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore
     }
   }
-  return null;
+  return Buffer.concat(chunks).slice(0, maxBytes).toString('utf8');
+}
+
+function mirrorQueryVariants(title, { allowShort = false } = {}) {
+  const variants = [];
+  const add = (value) => {
+    const text = cleanText(value);
+    if (text && !variants.includes(text)) variants.push(text);
+  };
+  const base = cleanText(title);
+  add(base);
+  if (base.includes("'")) add(base.replace(/'/g, '’'));
+  if (base.includes('’')) add(base.replace(/’/g, "'"));
+  if (base) {
+    // "Fourth Princes Debauchery" (dari slug) -> "Fourth Prince Debauchery".
+    const simplifiedWords = base
+      .split(' ')
+      .map((word) =>
+        word.length > 4 && /s$/i.test(word) && !/ss$/i.test(word)
+          ? word.slice(0, -1)
+          : word,
+      );
+    const simplified = simplifiedWords.join(' ');
+    add(simplified);
+    if (allowShort && simplifiedWords.length > 2) {
+      add(simplifiedWords.slice(0, 2).join(' '));
+    }
+  }
+  return variants.slice(0, allowShort ? 4 : 3);
 }
 
 async function fetchNovelQiCover(slug, title, timeout = EXTERNAL_TIMEOUT_MS) {
   const query = cleanText(title) || titleFromSlug(slug);
   const url =
     `${NOVELQI_BASE_URL}/api/search-novels?q=${encodeURIComponent(query)}&limit=5`;
-  const response = await fetch(url, {
-    method: 'GET',
-    redirect: 'follow',
-    signal: AbortSignal.timeout(Math.max(800, Number(timeout) || EXTERNAL_TIMEOUT_MS)),
-    headers: {
-      Accept: 'application/json',
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
-        '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-    },
-  });
-  if (!response || !response.ok) return null;
-  const data = await response.json().catch(() => null);
+  const data = await fetchJson(url, timeout);
   const results = data && Array.isArray(data.results) ? data.results : [];
   return matchNovelQiCover({ slug, title: query }, results);
 }
 
+async function searchIndowebnovel(query, timeout) {
+  const url =
+    `${INDOWEBNOVEL_BASE_URL}/wp-json/wp/v2/search?search=${encodeURIComponent(query)}` +
+    '&per_page=5';
+  const data = await fetchJson(url, timeout);
+  if (!Array.isArray(data)) return [];
+  const results = [];
+  for (const item of data) {
+    if (!item || typeof item !== 'object') continue;
+    const link = String(item.url || '');
+    if (!link) continue;
+    let slug = '';
+    try {
+      const match = new URL(link).pathname.match(/\/series\/([^/]+)\/?/);
+      if (match) slug = decodeURIComponent(match[1]);
+    } catch {
+      // ignore
+    }
+    if (!slug && !/\/series\//.test(link)) continue;
+    results.push({ slug, title: cleanText(item.title || ''), url: link });
+  }
+  return results;
+}
+
+async function coverFromMirrorPage(pageUrl, source, timeout) {
+  const html = await fetchTextHead(pageUrl, {
+    timeout,
+    maxBytes: 300000,
+  });
+  if (!html) return null;
+  const parsed = parseNovelPage(html, pageUrl);
+  const cover = parsed && parsed.cover ? parsed.cover : null;
+  return isTrustedExternalCover(cover, source) ? cover : null;
+}
+
+function coverFromEmbedHtml(html, pageUrl, source) {
+  if (!html) return null;
+  try {
+    const $ = cheerio.load(html);
+    const src = $('.wp-embed-featured-image img, .wp-embed-featured-image a img')
+      .first()
+      .attr('src');
+    const cover = src ? toAbs(src, pageUrl) : '';
+    return isTrustedExternalCover(cover, source) ? cover : null;
+  } catch {
+    return null;
+  }
+}
+
+async function coverFromIndowebnovelPage(pageUrl, timeout) {
+  const cleanUrl = String(pageUrl || '').replace(/\/+$/, '');
+  if (!cleanUrl) return null;
+  // Halaman /embed/ jauh lebih kecil dan cepat; beberapa seri tidak punya
+  // featured image di embed, jadi baru jatuh ke halaman seri penuh.
+  try {
+    const embedHtml = await fetchTextHead(`${cleanUrl}/embed/`, {
+      timeout,
+      maxBytes: 100000,
+    });
+    const embedCover = coverFromEmbedHtml(embedHtml, `${cleanUrl}/embed/`, 'indowebnovel');
+    if (embedCover) return embedCover;
+  } catch {
+    // lanjut ke halaman penuh
+  }
+  return coverFromMirrorPage(cleanUrl, 'indowebnovel', timeout);
+}
+
+async function fetchIndowebnovelCover(slug, title, timeout = EXTERNAL_TIMEOUT_MS) {
+  const queries = mirrorQueryVariants(cleanText(title) || titleFromSlug(slug));
+  for (const query of queries) {
+    let results = [];
+    try {
+      results = await searchIndowebnovel(query, timeout);
+    } catch {
+      results = [];
+    }
+    if (!results.length) continue;
+    const ordered = results
+      .map((item) => ({ item, tier: mirrorMatchTier({ slug, title: query }, item) }))
+      .filter((entry) => entry.tier > 0)
+      .sort((a, b) => a.tier - b.tier);
+    for (const entry of ordered.slice(0, 2)) {
+      const cover = await coverFromIndowebnovelPage(entry.item.url, timeout);
+      if (cover) return cover;
+    }
+  }
+  return null;
+}
+
+function meionovelsSlugFromHref(href, baseUrl) {
+  try {
+    const url = new URL(href, baseUrl);
+    if (!allowedExternalCoverHost(url.hostname, 'meionovels')) return '';
+    const match = url.pathname.match(/^\/novel\/([^/]+)\/?/);
+    return match ? decodeURIComponent(match[1]) : '';
+  } catch {
+    return '';
+  }
+}
+
+async function fetchMeionovelsCover(slug, title, timeout = EXTERNAL_TIMEOUT_MS) {
+  const queries = mirrorQueryVariants(cleanText(title) || titleFromSlug(slug), {
+    allowShort: true,
+  });
+  for (const query of queries) {
+    let html = '';
+    try {
+      html = await fetchTextHead(
+        `${MEIONOVELS_BASE_URL}/?s=${encodeURIComponent(query)}`,
+        { timeout, maxBytes: 300000 },
+      );
+    } catch {
+      html = '';
+    }
+    if (!html) continue;
+    const candidates = [];
+    const seen = new Set();
+    try {
+      const $ = cheerio.load(html);
+      $('a[href*="/novel/"]').each((_, el) => {
+        const href = String($(el).attr('href') || '');
+        const candidateSlug = meionovelsSlugFromHref(href, MEIONOVELS_BASE_URL);
+        if (!candidateSlug || seen.has(candidateSlug)) return;
+        seen.add(candidateSlug);
+        candidates.push({
+          slug: candidateSlug,
+          title: '',
+          url: new URL(`/novel/${encodeURIComponent(candidateSlug)}/`, `${MEIONOVELS_BASE_URL}/`).href,
+        });
+      });
+    } catch {
+      continue;
+    }
+    if (!candidates.length) continue;
+    const matched = bestMirrorMatch({ slug, title: query }, candidates);
+    const choices = [];
+    if (matched) choices.push(matched.item);
+    // Pencarian Meionovels cukup spesifik: saat hanya ada sedikit hasil,
+    // hasil teratas biasanya memakai judul terjemahan yang berbeda dari slug.
+    if (!choices.length && candidates.length <= 3) choices.push(candidates[0]);
+    for (const candidate of choices.slice(0, 2)) {
+      const cover = await coverFromMirrorPage(candidate.url, 'meionovels', timeout);
+      if (cover) return cover;
+    }
+  }
+  return null;
+}
+
 const externalInflight = new Map();
 
-async function resolveExternalCover(slug, { title = '', timeout = EXTERNAL_TIMEOUT_MS } = {}) {
+async function resolveExternalCoverEntry(slug, { title = '', timeout = EXTERNAL_TIMEOUT_MS } = {}) {
   const key = String(slug || '').trim().toLowerCase();
   if (!key || !/^[a-z0-9][a-z0-9-]*$/i.test(key)) return null;
-  if (!canLookupExternalCover()) return null;
+  if (!canLookupExternalCover('novelqi') && !canLookupExternalCover('indowebnovel') && !canLookupExternalCover('meionovels')) {
+    return null;
+  }
 
   const cached = externalCoverCache.get(key);
   if (cached) return cached.value;
   if (externalInflight.has(key)) return externalInflight.get(key);
 
   const task = (async () => {
-    let cover = null;
-    try {
-      cover = await fetchNovelQiCover(key, title, timeout);
-    } catch {
-      cover = null;
+    const queryTitle = cleanText(title) || coverTitle(key) || titleFromSlug(key);
+    const perTimeout = Math.min(EXTERNAL_TIMEOUT_MS, Number(timeout) || EXTERNAL_TIMEOUT_MS);
+    let entry = null;
+
+    if (canLookupExternalCover('novelqi')) {
+      try {
+        const cover = await fetchNovelQiCover(key, queryTitle, perTimeout);
+        if (cover) entry = { url: cover, source: 'novelqi' };
+      } catch {
+        entry = null;
+      }
     }
+
+    if (!entry) {
+      const fallbacks = [];
+      if (canLookupExternalCover('indowebnovel')) {
+        fallbacks.push(
+          (async () => {
+            const url = await fetchIndowebnovelCover(key, queryTitle, perTimeout);
+            if (!url) throw null;
+            return { url, source: 'indowebnovel' };
+          })(),
+        );
+      }
+      if (canLookupExternalCover('meionovels')) {
+        fallbacks.push(
+          (async () => {
+            const url = await fetchMeionovelsCover(key, queryTitle, perTimeout);
+            if (!url) throw null;
+            return { url, source: 'meionovels' };
+          })(),
+        );
+      }
+      if (fallbacks.length) {
+        entry = await Promise.any(fallbacks).catch(() => null);
+      }
+    }
+
     externalCoverCache.set(
       key,
-      cover,
-      cover ? EXTERNAL_COVER_TTL_MS : EXTERNAL_COVER_MISS_TTL_MS,
+      entry,
+      entry ? EXTERNAL_COVER_TTL_MS : EXTERNAL_COVER_MISS_TTL_MS,
     );
-    return cover;
+    return entry;
   })().finally(() => externalInflight.delete(key));
 
   externalInflight.set(key, task);
   return task;
+}
+
+async function resolveExternalCover(slug, options = {}) {
+  const entry = await resolveExternalCoverEntry(slug, options);
+  return entry && entry.url ? entry.url : null;
 }
 
 /** Ambil URL + genre dari HTML halaman detail seri (best effort). */
@@ -418,7 +817,7 @@ async function resolveNovelMeta(slug, { title = '', timeout = SCRAPE_TIMEOUT_MS 
 
   const task = (async () => {
     let meta = { cover: null, genres: [], coverSource: null };
-    const externalTask = resolveExternalCover(key, {
+    const externalTask = resolveExternalCoverEntry(key, {
       title: title || coverTitle(key),
       timeout: Math.min(timeout, EXTERNAL_TIMEOUT_MS),
     });
@@ -438,7 +837,13 @@ async function resolveNovelMeta(slug, { title = '', timeout = SCRAPE_TIMEOUT_MS 
     }
     if (!meta.cover) {
       const external = await externalTask;
-      if (external) meta = { ...meta, cover: external, coverSource: 'novelqi' };
+      if (external && external.url) {
+        meta = {
+          ...meta,
+          cover: external.url,
+          coverSource: external.source || 'novelqi',
+        };
+      }
     }
     metaCache.set(key, meta, meta.cover || meta.genres.length ? COVER_TTL_MS : COVER_MISS_TTL_MS);
     return meta;
@@ -459,11 +864,13 @@ async function resolveNovelCover(slug, { title = '', timeout = 1800 } = {}) {
       source: cached.value.coverSource || 'sakuranovel',
     };
   }
-  const external = await resolveExternalCover(key, {
+  const entry = await resolveExternalCoverEntry(key, {
     title: title || coverTitle(key),
     timeout: Math.min(EXTERNAL_TIMEOUT_MS, 3200),
   });
-  if (external) return { url: external, source: 'novelqi' };
+  if (entry && entry.url) {
+    return { url: entry.url, source: entry.source || 'novelqi' };
+  }
   const meta = await resolveNovelMeta(key, { title, timeout });
   if (meta && meta.cover) {
     return { url: meta.cover, source: meta.coverSource || 'sakuranovel' };
@@ -484,8 +891,17 @@ function applyNovelMeta(novel, meta) {
 }
 
 /** Ambil cover asli bytes untuk endpoint cover (fallback null bila gagal). */
-async function fetchCoverBytes(url, { timeout = SCRAPE_TIMEOUT_MS, maxBytes = 5 * 1024 * 1024 } = {}) {
+async function fetchCoverBytes(
+  url,
+  { timeout = SCRAPE_TIMEOUT_MS, maxBytes = 5 * 1024 * 1024, referer = '' } = {},
+) {
   if (!isHttpUrl(url)) return null;
+  let originReferer = `${BASE_URL}/`;
+  try {
+    originReferer = `${new URL(url).origin}/`;
+  } catch {
+    // pakai referer bawaan
+  }
   try {
     const response = await fetch(url, {
       method: 'GET',
@@ -496,7 +912,7 @@ async function fetchCoverBytes(url, { timeout = SCRAPE_TIMEOUT_MS, maxBytes = 5 
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
           '(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        Referer: `${BASE_URL}/`,
+        Referer: referer || originReferer,
       },
     });
     if (!response || !response.ok) return null;
@@ -521,6 +937,7 @@ module.exports = {
   resolveNovelMeta,
   resolveNovelCover,
   resolveExternalCover,
+  resolveExternalCoverEntry,
   matchNovelQiCover,
   isTrustedExternalCover,
   applyNovelMeta,

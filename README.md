@@ -23,8 +23,8 @@ REST API WordPress publik Sakuranovel, jadi tidak perlu browser headless.
 - Detail komik, daftar chapter, dan URL gambar chapter.
 - Proxy gambar untuk mengakali hotlink protection.
 - Cover novel publik di `/api/novels/cover/:slug` (cover asli best-effort dari halaman
-  seri/mirror NovelQi, fallback SVG generatif yang deterministik) plus `coverProxy`
-  bertanda tangan bila cover asli diketahui.
+  seri/mirror NovelQi/Indowebnovel/Meionovels, fallback SVG generatif yang deterministik)
+  plus `coverProxy` bertanda tangan bila cover asli diketahui.
 - Novel Sakuranovel: daftar novel, detail, daftar chapter, chapter terbaru, pencarian,
   genre, dan statistik.
 - Novel acak dan chapter acak dengan `seed` opsional, jadi hasilnya bisa diulang
@@ -136,7 +136,7 @@ tidak perlu menebak pola URL.
 | `GET /api/novels?page=1&limit=20&sort=popular&genre=Action` | Daftar novel. `sort`: `popular`, `newest`, `title`; `genre`/`genres` + `genreMode` untuk filter genre |
 | `GET /api/novels?q=academy` | Cari novel lewat query `q` |
 | `GET /api/novels/search?q=academy&genres=Action,Fantasy&genreMode=all` | Pencarian novel dengan filter genre |
-| `GET /api/novels/cover/:slug` | Cover novel (publik, tanpa API key). Cover asli best-effort (`X-Cover-Source: sakuranovel` atau `novelqi`); bila gagal mengembalikan SVG generatif deterministik (`X-Cover-Source: generated`) |
+| `GET /api/novels/cover/:slug` | Cover novel (publik, tanpa API key). Cover asli best-effort (`X-Cover-Source: sakuranovel`, `novelqi`, `indowebnovel`, atau `meionovels`); bila gagal mengembalikan SVG generatif deterministik (`X-Cover-Source: generated`). Query `?title=Judul%20Novel` opsional untuk membantu pencocokan mirror |
 | `GET /api/novels/latest` | Chapter terbaru dari semua novel |
 | `GET /api/novels/random?seed=123` | Satu novel acak. `seed` opsional agar hasil bisa diulang |
 | `GET /api/novels/:idOrSlug` | Detail novel + chapter pertama/terbaru |
@@ -153,9 +153,11 @@ tidak perlu menebak pola URL.
 Cover asli Sakuranovel tidak disertakan REST API WordPress dan halaman serinya bisa
 terlindungi Cloudflare. Karena itu endpoint cover selalu mengembalikan gambar: bytes cover
 asli kalau berhasil diambil, atau sampul SVG generatif (judul/slug -> gambar sama) sebagai
-fallback. `coverProxy` (signed `/api/image`) tetap diisi bila URL cover asli diketahui dari
-data term/API. Scrape halaman seri untuk cover/genre bersifat best-effort dan dibatasi waktu;
-matikan dengan `SAKURANOVEL_SCRAPE_COVER=0`.
+fallback SVG generatif deterministik; fallback hanya di-cache singkat (5 menit) supaya
+cover asli yang baru ditemukan cepat terlihat. `coverProxy` (signed `/api/image`) tetap
+diisi bila URL cover asli diketahui dari data term/API. Lookup mirror berjalan best-effort,
+dibatasi waktu, dan dicache; matikan scrape halaman seri dengan `SAKURANOVEL_SCRAPE_COVER=0`
+atau seluruh lookup mirror dengan `SAKURANOVEL_EXTERNAL_COVER=0`.
 
 Pencarian chapter global belum tersedia karena pencarian publik Sakuranovel hanya mengindeks
 seri/novel. Untuk mencari chapter di dalam satu novel, pakai
@@ -335,8 +337,10 @@ Environment variable yang biasanya perlu diatur di Vercel:
 | `SAKURANOVEL_TIMEOUT_MS` | `12000` | Timeout request novel |
 | `SAKURANOVEL_SCRAPE_COVER` | `1` | Set `0` untuk mematikan scrape best-effort cover/genre novel |
 | `SAKURANOVEL_COVER_TIMEOUT_MS` | `1600` | Batas waktu scrape satu halaman seri novel |
-| `SAKURANOVEL_EXTERNAL_COVER` | `1` | Set `0` untuk mematikan lookup cover ke mirror NovelQi |
+| `SAKURANOVEL_EXTERNAL_COVER` | `1` | Set `0` untuk mematikan lookup cover ke mirror NovelQi/Indowebnovel/Meionovels |
 | `SAKURANOVEL_EXTERNAL_TIMEOUT_MS` | `2600` | Batas waktu lookup cover mirror novel |
+| `INDOWEBNOVEL_BASE_URL` | `https://indowebnovel.id` | Override base mirror Indowebnovel (dipakai juga untuk tes lokal) |
+| `MEIONOVELS_BASE_URL` | `https://meionovels.com` | Override base mirror Meionovels (dipakai juga untuk tes lokal) |
 | `GENRE_ENRICH_MAX` | `12` | Maksimal item komik tanpa genre yang dilengkapi saat filter genre aktif |
 | `GENRE_ENRICH_BUDGET_MS` | `4500` | Batas waktu enrichment genre komik |
 

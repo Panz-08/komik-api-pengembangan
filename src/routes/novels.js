@@ -213,11 +213,21 @@ router.get(
       throw badRequest('Slug novel tidak valid');
     }
 
+    const requestedTitle =
+      typeof req.query.title === 'string'
+        ? req.query.title
+            .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 160)
+        : '';
+    const title = requestedTitle || coverTitle(slug);
+
     let real = null;
     let source = 'sakuranovel';
     try {
       const resolved = await resolveNovelCover(slug, {
-        title: coverTitle(slug),
+        title,
         timeout: 1800,
       });
       if (resolved && resolved.url) {
@@ -230,18 +240,21 @@ router.get(
 
     if (real && real.buffer && real.buffer.length) {
       res.setHeader('Content-Type', real.type);
-      res.setHeader('Cache-Control', 'public, max-age=86400, s-maxage=604800');
+      res.setHeader(
+        'Cache-Control',
+        'public, max-age=86400, s-maxage=604800, stale-while-revalidate=86400',
+      );
       res.setHeader('Content-Length', String(real.buffer.length));
       res.setHeader('X-Cover-Source', source);
       return res.end(real.buffer);
     }
 
-    const svg = generateCoverSvg({ title: coverTitle(slug), slug });
+    const svg = generateCoverSvg({ title, slug });
     const buffer = Buffer.from(svg, 'utf8');
     res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
     res.setHeader(
       'Cache-Control',
-      'public, max-age=3600, s-maxage=86400, stale-while-revalidate=600',
+      'public, max-age=300, s-maxage=600, stale-while-revalidate=60',
     );
     res.setHeader('Content-Length', String(buffer.length));
     res.setHeader('X-Cover-Source', 'generated');
