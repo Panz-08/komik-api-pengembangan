@@ -175,7 +175,7 @@ function configureApp(app) {
     if (probes.length) {
       const targets = {
         novel: `${NOVEL_SOURCE.baseUrl}/wp-json/wp/v2/seri?per_page=1&_fields=id`,
-        komik: 'https://komikindo.ch/',
+        komik: 'https://komikindo.sh/',
       };
       const results = {};
       const slug = String(req.query.slug || '').trim();

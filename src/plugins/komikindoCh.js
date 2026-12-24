@@ -1,5 +1,5 @@
 'use strict';
-/** komikindo.ch - struktur: /komik/<slug>/ , chapter: /<slug>-chapter-<n>/ */
+/** komikindo.sh (mirror komikindo.ch) - struktur: /komik/<slug>/ , chapter: /<slug>-chapter-<n>/ */
 const BasePlugin = require('./basePlugin');
 const { AppError } = require('../lib/errors');
 const { toAbs, imgSrc, cleanText } = require('../lib/util');
@@ -12,7 +12,9 @@ class KomikindoCh extends BasePlugin {
   constructor() {
     super({
       id: 'komikindo',
-      hosts: ['https://komikindo.ch'],
+      // Domain aktif kadang pindah (komikindo.ch -> komikindo.sh). Semua host
+      // terdaftar ikut diterima ownsUrl() supaya link chapter absolut tidak dibuang.
+      hosts: ['https://komikindo.sh', 'https://komikindo.ch'],
       description: 'KomikIndo - manga, manhwa, manhua bahasa Indonesia',
     });
   }

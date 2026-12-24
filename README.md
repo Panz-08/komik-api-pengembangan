@@ -63,7 +63,7 @@ cp .env.example .env
 
 | id | Situs | Catatan |
 |----|-------|---------|
-| `komikindo` | komikindo.ch | HTML statis |
+| `komikindo` | komikindo.sh (mirror komikindo.ch) | HTML statis |
 | `komiku` | komiku.org | Chapter tertentu bisa kena Cloudflare |
 | `komiku-asia` | 01.komiku.asia | Data Next.js flight |
 | `mgkomik` | web1.mgkomik.cc | Butuh fallback curl |
