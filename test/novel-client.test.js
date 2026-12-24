@@ -99,6 +99,7 @@ test('normalizeChapter tidak menganggap excerpt sebagai teks lengkap', () => {
   );
 
   assert.equal(chapter.contentAvailable, false);
+  assert.equal(chapter.contentPartial, true);
   assert.equal(chapter.paragraphs, undefined);
   assert.ok(chapter.excerpt.includes('Cuplikan'));
 });

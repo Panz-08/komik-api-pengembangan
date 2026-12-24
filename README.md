@@ -78,9 +78,11 @@ plugin yang bersangkutan.
 |----|-------|--------|
 | `sakuranovel` | sakuranovel.id | REST API WordPress `/wp-json/wp/v2` |
 
-Bagian novel **tidak** memakai FlareSolverr, browser headless, atau proxy rotasi. Yang dipakai
-adalah endpoint JSON publik milik Sakuranovel. Kalau endpoint itu sampai diblokir, API akan
-mengembalikan error `UPSTREAM_BLOCKED`, bukan mencoba menembus challenge.
+Bagian novel **tidak** memakai FlareSolverr, browser headless, atau proxy rotasi. Metadata
+diambil dari endpoint JSON publik milik Sakuranovel. Kalau endpoint itu sampai diblokir,
+API akan mengembalikan error `UPSTREAM_BLOCKED`, bukan mencoba menembus challenge. Untuk
+teks chapter yang kosong di REST, API mengambil halaman chapter publik (langsung atau lewat
+proxy terjemahan publik), lalu memakai mirror MGNovel sebagai cadangan.
 
 ## Endpoint
 
@@ -341,7 +343,10 @@ Environment variable yang biasanya perlu diatur di Vercel:
 | `SAKURANOVEL_EXTERNAL_TIMEOUT_MS` | `2600` | Batas waktu lookup cover mirror novel |
 | `INDOWEBNOVEL_BASE_URL` | `https://indowebnovel.id` | Override base mirror Indowebnovel (dipakai juga untuk tes lokal) |
 | `MEIONOVELS_BASE_URL` | `https://meionovels.com` | Override base mirror Meionovels (dipakai juga untuk tes lokal) |
-| `SAKURANOVEL_MIRROR_CONTENT` | `1` | Fallback teks chapter lengkap dari mirror MGNovel saat `content` Sakuranovel kosong (set `0` untuk mematikan) |
+| `SAKURANOVEL_PAGE_CONTENT` | `1` | Fallback teks chapter lengkap dari halaman chapter Sakuranovel saat `content` REST kosong (set `0` untuk mematikan) |
+| `SAKURANOVEL_PAGE_TIMEOUT_MS` | `12000` | Batas waktu ambil teks dari halaman chapter Sakuranovel |
+| `SAKURANOVEL_PAGE_CACHE_TTL_MS` | `1800000` | Cache hasil teks halaman chapter (30 menit, `0` untuk mematikan) |
+| `SAKURANOVEL_MIRROR_CONTENT` | `1` | Fallback cadangan teks chapter lengkap dari mirror MGNovel (set `0` untuk mematikan) |
 | `SAKURANOVEL_MIRROR_TIMEOUT_MS` | `8000` | Batas waktu ambil chapter dari mirror novel |
 | `MGNOVEL_BASE_URL` | `https://web.mgnovel.id` | Override base mirror MGNovel untuk fallback teks chapter |
 | `GENRE_ENRICH_MAX` | `12` | Maksimal item komik tanpa genre yang dilengkapi saat filter genre aktif |
@@ -440,10 +445,12 @@ test/                      tes parsing, validasi route, dan kontrol akses
 - Bagian komik masih bergantung pada HTML situs sumber. Kalau ada yang error, cek selector
   atau API sumbernya dulu.
 - Teks chapter novel diambil dari field `content` pada REST API publik Sakuranovel lalu
-  diubah jadi paragraf biasa. Kalau `content` kosong dan hanya ada `excerpt`, API mencoba
-  mengambil teks lengkap chapter yang sama dari mirror MGNovel secara best-effort; kalau
-  gagal, chapter tetap dikembalikan sebagai cuplikan. API ini tidak mengklaim kepemilikan
-  atas teks tersebut.
+  diubah jadi paragraf biasa. Kalau `content` kosong dan hanya ada `excerpt`, API mengambil
+  teks lengkap chapter yang sama dari halaman chapter Sakuranovel (`data-content` base64
+  yang di-decode jadi paragraf); bila halaman diblokir, dicoba lewat proxy terjemahan publik
+  dan terakhir mirror MGNovel secara best-effort. Kalau semuanya gagal, chapter tetap
+  dikembalikan sebagai cuplikan dengan `contentPartial: true`. API ini tidak mengklaim
+  kepemilikan atas teks tersebut.
 - Repo ini tidak berafiliasi dengan situs sumber. Semua data dan hak cipta tetap milik
   pemiliknya masing-masing.
 - Gunakan dengan wajar. Jangan jadikan API ini alat untuk membanjiri situs sumber.

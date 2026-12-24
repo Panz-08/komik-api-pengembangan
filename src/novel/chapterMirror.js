@@ -120,13 +120,17 @@ async function fetchMirrorChapter({
   const chapterNumber = nextChapterNumber(post, series);
   if (!chapterNumber) return null;
   const safeTimeout = Math.max(500, Number(timeout) || TIMEOUT_MS);
+  const deadline = Date.now() + safeTimeout;
+  const remaining = () => deadline - Date.now();
   const slugs = [];
   const seriesSlug = String(series?.slug || '').trim().toLowerCase();
   if (seriesSlug && /^[a-z0-9][a-z0-9-]*$/.test(seriesSlug)) slugs.push(seriesSlug);
 
   const trySlug = async (slug) => {
+    const budget = Math.min(safeTimeout, remaining());
+    if (budget < 250) return null;
     const url = `${BASE_URL}/${encodeURIComponent(slug)}/${encodeURIComponent(chapterNumber)}/`;
-    const html = await fetchText(url, safeTimeout);
+    const html = await fetchText(url, budget);
     const paragraphs = parseMirrorChapter(html);
     return paragraphs.length ? { paragraphs, url, source: 'mgnovel' } : null;
   };
@@ -138,7 +142,9 @@ async function fetchMirrorChapter({
 
   const seriesTitle = series?.title || '';
   if (!seriesTitle) return null;
-  const foundSlug = await findMirrorSlug(seriesTitle, safeTimeout);
+  const searchBudget = Math.min(safeTimeout, remaining());
+  if (searchBudget < 250) return null;
+  const foundSlug = await findMirrorSlug(seriesTitle, searchBudget);
   if (foundSlug && !slugs.includes(foundSlug)) return trySlug(foundSlug);
   return null;
 }

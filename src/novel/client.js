@@ -32,6 +32,7 @@ const {
   badRequest,
 } = require('./util');
 const { fetchMirrorChapter } = require('./chapterMirror');
+const { fetchSakuraChapter } = require('./chapterPage');
 
 const cache = new TTLCache({
   max: CACHE_MAX_ENTRIES,
@@ -467,6 +468,8 @@ function normalizeChapter(
       chapter.content = paragraphs.join('\n\n');
       chapter.wordCount = words;
       chapter.readingMinutes = Math.max(1, Math.round(words / 200));
+    } else if (chapter.excerpt) {
+      chapter.contentPartial = true;
     }
   }
 
@@ -694,22 +697,40 @@ async function getChapter(id, { includeContent = true } = {}) {
     }
   }
 
-  let mirror = null;
+  let fallback = null;
   if (
     includeContent &&
     result.data &&
     !htmlToParagraphs(result.data?.content?.rendered || '').length
   ) {
-    // Upstream kadang cuma mengirim excerpt. Ambil teks lengkap dari mirror
-    // best-effort; kalau gagal, chapter tetap dikembalikan dengan excerpt.
-    mirror = await fetchMirrorChapter({ post: result.data, series });
+    // Upstream kadang cuma mengirim excerpt. Teks lengkap diambil dari
+    // halaman chapter Sakuranovel sendiri; kalau gagal, coba mirror MGNovel.
+    // Total waktu fallback dibatasi supaya respons tetap sebelum batas UI;
+    // kalau semuanya gagal, chapter tetap dikembalikan sebagai cuplikan.
+    const fallbackStarted = Date.now();
+    const fallbackBudget = 18000;
+    fallback = await fetchSakuraChapter({
+      post: result.data,
+      series,
+      timeout: Math.min(12000, fallbackBudget),
+    });
+    if (!fallback) {
+      const remaining = fallbackBudget - (Date.now() - fallbackStarted);
+      if (remaining > 500) {
+        fallback = await fetchMirrorChapter({
+          post: result.data,
+          series,
+          timeout: Math.min(8000, remaining),
+        });
+      }
+    }
   }
 
   return {
     item: normalizeChapter(result.data, series, {
       includeContent,
-      paragraphs: mirror?.paragraphs || null,
-      contentSource: mirror?.source || null,
+      paragraphs: fallback?.paragraphs || null,
+      contentSource: fallback?.source || null,
     }),
     cached: result.cached,
     ageMs: result.ageMs || 0,
