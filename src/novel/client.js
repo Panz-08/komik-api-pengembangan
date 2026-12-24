@@ -31,6 +31,7 @@ const {
   notFound,
   badRequest,
 } = require('./util');
+const { fetchMirrorChapter } = require('./chapterMirror');
 
 const cache = new TTLCache({
   max: CACHE_MAX_ENTRIES,
@@ -425,7 +426,11 @@ function normalizeNovel(term) {
   };
 }
 
-function normalizeChapter(post, series = null, { includeContent = false } = {}) {
+function normalizeChapter(
+  post,
+  series = null,
+  { includeContent = false, paragraphs: fallbackParagraphs = null, contentSource = null } = {},
+) {
   const title = stripHtml(post?.title?.rendered || post?.title || '');
   const chapter = {
     id: Number(post?.id) || null,
@@ -451,10 +456,13 @@ function normalizeChapter(post, series = null, { includeContent = false } = {}) 
   }
 
   if (includeContent) {
-    const paragraphs = htmlToParagraphs(post?.content?.rendered || '');
+    const paragraphs = Array.isArray(fallbackParagraphs)
+      ? fallbackParagraphs
+      : htmlToParagraphs(post?.content?.rendered || '');
     if (paragraphs.length) {
       const words = wordCount(paragraphs);
       chapter.contentAvailable = true;
+      if (contentSource) chapter.contentSource = contentSource;
       chapter.paragraphs = paragraphs;
       chapter.content = paragraphs.join('\n\n');
       chapter.wordCount = words;
@@ -686,8 +694,23 @@ async function getChapter(id, { includeContent = true } = {}) {
     }
   }
 
+  let mirror = null;
+  if (
+    includeContent &&
+    result.data &&
+    !htmlToParagraphs(result.data?.content?.rendered || '').length
+  ) {
+    // Upstream kadang cuma mengirim excerpt. Ambil teks lengkap dari mirror
+    // best-effort; kalau gagal, chapter tetap dikembalikan dengan excerpt.
+    mirror = await fetchMirrorChapter({ post: result.data, series });
+  }
+
   return {
-    item: normalizeChapter(result.data, series, { includeContent }),
+    item: normalizeChapter(result.data, series, {
+      includeContent,
+      paragraphs: mirror?.paragraphs || null,
+      contentSource: mirror?.source || null,
+    }),
     cached: result.cached,
     ageMs: result.ageMs || 0,
   };

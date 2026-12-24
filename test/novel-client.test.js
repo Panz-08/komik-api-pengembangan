@@ -82,6 +82,27 @@ test('normalizeChapter menyajikan teks lengkap saat diminta', () => {
   assert.equal(chapter.readingMinutes, 1);
 });
 
+test('normalizeChapter tidak menganggap excerpt sebagai teks lengkap', () => {
+  const chapter = normalizeChapter(
+    {
+      id: 3,
+      slug: 'chapter-3',
+      link: 'https://sakuranovel.id/chapter-3/',
+      title: { rendered: 'Novel Chapter 3' },
+      date: '2026-01-03T00:00:00',
+      content: { rendered: '' },
+      excerpt: { rendered: '<p>Cuplikan singkat saja.</p>' },
+      seri: [1789],
+    },
+    null,
+    { includeContent: true },
+  );
+
+  assert.equal(chapter.contentAvailable, false);
+  assert.equal(chapter.paragraphs, undefined);
+  assert.ok(chapter.excerpt.includes('Cuplikan'));
+});
+
 test('normalizeGenre memetakan tag', () => {
   assert.deepEqual(normalizeGenre({ id: 17, name: 'Action', slug: 'action', count: 10 }), {
     id: 17,

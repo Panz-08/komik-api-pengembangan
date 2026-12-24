@@ -57,6 +57,30 @@ test('mgkomik: comic memakai og:image dan chapters', async () => {
   assert.strictEqual(c.chapters[0].number, 2);
 });
 
+test('mgkomik: daftar chapter baru hanya milik komik ini', async () => {
+  const p = withHtml(new MgKomik(), `
+    <h1 class="manga-title">Isekai Cheat Survival Meshi</h1>
+    <a id="readBtn" href="https://web1.mgkomik.cc/komik/isekai-cheat-survival-meshi/chapter-1/">
+      <span>Mulai Baca</span>
+    </a>
+    <ul class="ch-list" id="chList">
+      <li><a href="https://web1.mgkomik.cc/komik/isekai-cheat-survival-meshi/chapter-2/">
+        <span class="ch-name">Chapter 2</span><time>2 hari lalu</time></a></li>
+      <li><a href="https://web1.mgkomik.cc/komik/isekai-cheat-survival-meshi/chapter-1/">
+        <span class="ch-name">Chapter 1</span><time>3 hari lalu</time></a></li>
+    </ul>
+    <aside class="sidebar">
+      <a class="ch-row" href="https://web1.mgkomik.cc/komik/komik-lain/chapter-9/">
+        <span class="ch-name">Chapter 9</span>
+      </a>
+    </aside>`, 'https://web1.mgkomik.cc/komik/isekai-cheat-survival-meshi/');
+
+  const c = await p.comic('isekai-cheat-survival-meshi');
+  assert.deepStrictEqual(c.chapters.map((ch) => ch.title), ['Chapter 2', 'Chapter 1']);
+  assert.ok(c.chapters.every((ch) => ch.url.includes('/komik/isekai-cheat-survival-meshi/chapter-')));
+  assert.ok(!c.chapters.some((ch) => ch.title.includes('Mulai Baca')));
+});
+
 test('mgkomik: pages', async () => {
   const p = withHtml(new MgKomik(), `
     <div id="readingContent">
@@ -67,6 +91,19 @@ test('mgkomik: pages', async () => {
   assert.deepStrictEqual(r.pages, [
     'https://static2.mgis.my.id/manga/x/chapter-1/image-0.webp',
     'https://static2.mgis.my.id/manga/x/chapter-1/image-1.webp',
+  ]);
+});
+
+test('mgkomik: pages dari markup rd-pages baru', async () => {
+  const p = withHtml(new MgKomik(), `
+    <div class="rd-pages" id="rdPages">
+      <figure class="rd-page"><img src="https://static.downloader-app.eu.org/a/01.webp"></figure>
+      <figure class="rd-page"><img data-src="https://static.downloader-app.eu.org/a/02.webp"></figure>
+    </div>`, 'https://one.mgkomik.to/komik/x/chapter-1/');
+  const r = await p.pages('https://one.mgkomik.to/komik/x/chapter-1/');
+  assert.deepStrictEqual(r.pages, [
+    'https://static.downloader-app.eu.org/a/01.webp',
+    'https://static.downloader-app.eu.org/a/02.webp',
   ]);
 });
 

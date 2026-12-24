@@ -178,7 +178,7 @@ class BasePlugin {
       if (filter && !filter(url, a)) return;
       seen.add(url);
       const num = cleanText(
-        a.find('.chapternum, .chapter-number, .chapter-num, .num').first().text(),
+        a.find('.ch-name, .chapternum, .chapter-number, .chapter-num, .num').first().text(),
       );
       let title = num || cleanText(a.text()) || cleanText(a.attr('title'));
       if (title.length > 80) title = cleanText(a.attr('title')) || title;

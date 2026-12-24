@@ -341,6 +341,9 @@ Environment variable yang biasanya perlu diatur di Vercel:
 | `SAKURANOVEL_EXTERNAL_TIMEOUT_MS` | `2600` | Batas waktu lookup cover mirror novel |
 | `INDOWEBNOVEL_BASE_URL` | `https://indowebnovel.id` | Override base mirror Indowebnovel (dipakai juga untuk tes lokal) |
 | `MEIONOVELS_BASE_URL` | `https://meionovels.com` | Override base mirror Meionovels (dipakai juga untuk tes lokal) |
+| `SAKURANOVEL_MIRROR_CONTENT` | `1` | Fallback teks chapter lengkap dari mirror MGNovel saat `content` Sakuranovel kosong (set `0` untuk mematikan) |
+| `SAKURANOVEL_MIRROR_TIMEOUT_MS` | `8000` | Batas waktu ambil chapter dari mirror novel |
+| `MGNOVEL_BASE_URL` | `https://web.mgnovel.id` | Override base mirror MGNovel untuk fallback teks chapter |
 | `GENRE_ENRICH_MAX` | `12` | Maksimal item komik tanpa genre yang dilengkapi saat filter genre aktif |
 | `GENRE_ENRICH_BUDGET_MS` | `4500` | Batas waktu enrichment genre komik |
 
@@ -437,7 +440,10 @@ test/                      tes parsing, validasi route, dan kontrol akses
 - Bagian komik masih bergantung pada HTML situs sumber. Kalau ada yang error, cek selector
   atau API sumbernya dulu.
 - Teks chapter novel diambil dari field `content` pada REST API publik Sakuranovel lalu
-  diubah jadi paragraf biasa. API ini tidak mengklaim kepemilikan atas teks tersebut.
+  diubah jadi paragraf biasa. Kalau `content` kosong dan hanya ada `excerpt`, API mencoba
+  mengambil teks lengkap chapter yang sama dari mirror MGNovel secara best-effort; kalau
+  gagal, chapter tetap dikembalikan sebagai cuplikan. API ini tidak mengklaim kepemilikan
+  atas teks tersebut.
 - Repo ini tidak berafiliasi dengan situs sumber. Semua data dan hak cipta tetap milik
   pemiliknya masing-masing.
 - Gunakan dengan wajar. Jangan jadikan API ini alat untuk membanjiri situs sumber.
