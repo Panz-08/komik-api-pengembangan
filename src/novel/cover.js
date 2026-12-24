@@ -46,6 +46,10 @@ const EXTERNAL_TIMEOUT_MS = Math.max(
   800,
   Number(process.env.SAKURANOVEL_EXTERNAL_TIMEOUT_MS || 2600) || 2600,
 );
+// Beberapa judul Sakuranovel memakai judul Inggris berbeda dari mirror.
+const NOVEL_TITLE_ALIASES = {
+  'isekai-walking': ['Walking in Another World'],
+};
 
 const metaCache = new TTLCache({
   max: 1000,
@@ -481,12 +485,20 @@ function mirrorQueryVariants(title, { allowShort = false } = {}) {
 }
 
 async function fetchNovelQiCover(slug, title, timeout = EXTERNAL_TIMEOUT_MS) {
-  const query = cleanText(title) || titleFromSlug(slug);
-  const url =
-    `${NOVELQI_BASE_URL}/api/search-novels?q=${encodeURIComponent(query)}&limit=5`;
-  const data = await fetchJson(url, timeout);
-  const results = data && Array.isArray(data.results) ? data.results : [];
-  return matchNovelQiCover({ slug, title: query }, results);
+  const key = String(slug || '').trim().toLowerCase();
+  const primary = cleanText(title) || titleFromSlug(slug);
+  const queries = [primary, ...(NOVEL_TITLE_ALIASES[key] || [])].filter(
+    (value, index, list) => value && list.indexOf(value) === index,
+  );
+  for (const query of queries) {
+    const url =
+      `${NOVELQI_BASE_URL}/api/search-novels?q=${encodeURIComponent(query)}&limit=5`;
+    const data = await fetchJson(url, timeout);
+    const results = data && Array.isArray(data.results) ? data.results : [];
+    const cover = matchNovelQiCover({ slug, title: query }, results);
+    if (cover) return cover;
+  }
+  return null;
 }
 
 async function searchIndowebnovel(query, timeout) {
@@ -515,8 +527,8 @@ async function searchIndowebnovel(query, timeout) {
 
 async function coverFromMirrorPage(pageUrl, source, timeout) {
   const html = await fetchTextHead(pageUrl, {
-    timeout,
-    maxBytes: 300000,
+    timeout: Math.max(Number(timeout) || EXTERNAL_TIMEOUT_MS, 5000),
+    maxBytes: 180000,
   });
   if (!html) return null;
   const parsed = parseNovelPage(html, pageUrl);
